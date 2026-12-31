@@ -1,13 +1,25 @@
 [Unit]
-Description=SSH Telegram Monitor for Failed Login Attempts
-After=network.target
+Description=SSH Telegram Monitor
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /usr/local/bin/ssh_monitor_advanced.py
+User=@RUN_USER@
+Group=@RUN_GROUP@
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/opt/ssh-telegram-monitor
+Environment=ENV_FILE=/etc/ssh-telegram-monitor.env
+Environment=STATE_DIR=/var/lib/ssh-telegram-monitor
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=@NODE@ /opt/ssh-telegram-monitor/src/index.js
+StateDirectory=ssh-telegram-monitor
+StateDirectoryMode=0700
+UMask=0077
 Restart=always
-RestartSec=10
-User=root
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target

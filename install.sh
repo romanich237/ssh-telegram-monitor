@@ -1,116 +1,61 @@
-#!/bin/bash
-
-# SSH Telegram Monitor - Installation Script
-# ==========================================
-
-set -e
-
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-echo -e "${GREEN}================================${NC}"
-echo -e "${GREEN}SSH Telegram Monitor Installer${NC}"
-echo -e "${GREEN}================================${NC}"
-
-# Check if running as root
-if [[ $EUID -ne 0 ]]; then
-   echo -e "${RED}This script must be run as root${NC}"
-   exit 1
+#!/usr/bin/env bash
+# Установка без изменения PAM, sshd_config и межсетевого экрана.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+if [[ $EUID -ne 0 ]]; then echo "Запустите через sudo: sudo bash install.sh [--privileged]"; exit 1; fi
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--privileged" ) ]]; then
+  echo "Использование: sudo bash install.sh [--privileged]"; exit 1
 fi
-
-# Check for .env file
-if [ ! -f ".env" ]; then
-    echo -e "${RED}Error: .env file not found!${NC}"
-    echo -e "${YELLOW}Please copy .env.example to .env and configure it:${NC}"
-    echo "cp .env.example .env"
-    echo "nano .env"
-    exit 1
+command -v systemctl >/dev/null && command -v journalctl >/dev/null || { echo "Требуется Linux с systemd/journald"; exit 1; }
+node_bin="$(command -v node || true)"
+if [[ -z "$node_bin" ]] || ! "$node_bin" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+  echo "Установите Node.js 22 или новее и повторите запуск."; exit 1
 fi
-
-# Load environment variables
-source .env
-
-# Validate required variables
-if [ -z "$BOT_TOKEN" ] || [ "$BOT_TOKEN" == "YOUR_BOT_TOKEN_HERE" ]; then
-    echo -e "${RED}Error: BOT_TOKEN not configured in .env${NC}"
-    exit 1
-fi
-
-echo -e "${GREEN}Step 1: Installing system dependencies...${NC}"
-apt update
-apt install -y python3-pip fail2ban ufw conntrack python3-psutil whois
-
-echo -e "${GREEN}Step 2: Installing Python packages...${NC}"
-pip3 install requests psutil
-
-echo -e "${GREEN}Step 3: Copying scripts...${NC}"
-cp scripts/*.py /usr/local/bin/
-cp scripts/*.sh /usr/local/bin/
-chmod +x /usr/local/bin/*.py
-chmod +x /usr/local/bin/*.sh
-
-# Replace tokens in scripts
-echo -e "${GREEN}Step 4: Configuring scripts with your tokens...${NC}"
-for file in /usr/local/bin/{ssh_telegram_notify,ssh_monitor_advanced,telegram_action_handler,get_telegram_chat_id}.py; do
-    sed -i "s/YOUR_BOT_TOKEN_HERE/$BOT_TOKEN/g" "$file"
+[[ "$node_bin" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "Некорректный путь к Node.js"; exit 1; }
+getent group systemd-journal >/dev/null || { echo "Не найдена группа systemd-journal"; exit 1; }
+for unit in telegram-ui-manager telegram-callback-handler ssh-failed-monitor telegram-action-handler; do
+  if systemctl is-active --quiet "$unit.service"; then
+    echo "Обнаружена служба v3: $unit. Выполните миграцию по README."; exit 1
+  fi
 done
+if [[ -f /etc/pam.d/sshd ]] && grep -Eq '^[[:space:]]*[^#[:space:]].*(ssh_2fa_check|ssh_login_notify|ssh_pam_2fa)' /etc/pam.d/sshd; then
+  echo "Обнаружены старые PAM-обработчики. Сначала выполните безопасную миграцию по README."; exit 1
+fi
 
-echo -e "${GREEN}Step 5: Setting up PAM...${NC}"
-if ! grep -q "ssh_login_notify.sh" /etc/pam.d/sshd; then
-    echo "session    optional     pam_exec.so seteuid /usr/local/bin/ssh_login_notify.sh" >> /etc/pam.d/sshd
-    echo "PAM configuration added"
+environment=/etc/ssh-telegram-monitor.env
+if [[ ! -e "$environment" ]]; then
+  if [[ -f .env ]]; then
+    install -m 0600 -o root -g root .env "$environment"
+  else
+    install -m 0600 -o root -g root .env.example "$environment"
+    echo "Заполните настройки: sudoedit $environment"
+    echo "Затем повторите команду установки."; exit 0
+  fi
+fi
+run_user=ssh-monitor
+run_group=ssh-monitor
+if [[ ${1:-} == --privileged ]]; then
+  run_user=root
+  run_group=root
 else
-    echo "PAM already configured"
+  if ! id "$run_user" >/dev/null 2>&1; then
+    useradd --system --user-group --no-create-home --shell "$(command -v nologin)" "$run_user"
+  fi
+  if [[ $(id -u "$run_user") -ge 1000 || $(id -u "$run_user") -eq 0 ]]; then
+    echo "Имя ssh-monitor занято обычным пользователем"; exit 1
+  fi
+  run_group="$(id -gn "$run_user")"
 fi
-
-echo -e "${GREEN}Step 6: Setting up systemd services...${NC}"
-cp systemd/*.service /etc/systemd/system/
+chown root:"$run_group" "$environment"
+chmod 0640 "$environment"
+install -d -o root -g root -m 0755 /opt/ssh-telegram-monitor /opt/ssh-telegram-monitor/src
+for source in src/*.js; do install -o root -g root -m 0644 "$source" /opt/ssh-telegram-monitor/src/; done
+install -o root -g root -m 0644 package.json /opt/ssh-telegram-monitor/
+ENV_FILE="$environment" STATE_DIR=/var/lib/ssh-telegram-monitor "$node_bin" --input-type=module -e 'import {loadConfig} from "/opt/ssh-telegram-monitor/src/config.js"; const c=loadConfig(); if (process.argv[1] !== "root" && (c.systemAdmin || c.blocking || c.twoFA)) throw new Error("Для включённых функций необходимо --privileged");' "$run_user"
+sed -e "s|@RUN_USER@|$run_user|g" -e "s|@RUN_GROUP@|$run_group|g" -e "s|@NODE@|$node_bin|g" systemd/ssh-telegram-monitor.service > /etc/systemd/system/ssh-telegram-monitor.service
+chmod 0644 /etc/systemd/system/ssh-telegram-monitor.service
 systemctl daemon-reload
-
-echo -e "${GREEN}Step 7: Setting up Fail2ban...${NC}"
-cp config/jail.local.example /etc/fail2ban/jail.local
-systemctl restart fail2ban
-
-echo -e "${GREEN}Step 8: Getting Telegram Chat ID...${NC}"
-if [ -z "$CHAT_ID" ] || [ "$CHAT_ID" == "YOUR_CHAT_ID_HERE" ]; then
-    echo -e "${YELLOW}Please follow these steps:${NC}"
-    echo "1. Open Telegram and find your bot"
-    echo "2. Send /start to your bot"
-    echo "3. Run: python3 /usr/local/bin/get_telegram_chat_id.py"
-    echo ""
-    read -p "Press Enter to continue after getting your Chat ID..."
-fi
-
-echo -e "${GREEN}Step 9: Starting services...${NC}"
 systemctl enable ssh-telegram-monitor.service
-systemctl enable telegram-action-handler.service
-systemctl start ssh-telegram-monitor.service
-systemctl start telegram-action-handler.service
-
-echo -e "${GREEN}Step 10: Configuring UFW firewall...${NC}"
-ufw --force enable
-ufw default deny incoming
-ufw default allow outgoing
-ufw allow 22/tcp comment 'SSH'
-ufw allow 80/tcp comment 'HTTP'
-ufw allow 443/tcp comment 'HTTPS'
-
-echo ""
-echo -e "${GREEN}================================${NC}"
-echo -e "${GREEN}Installation Complete!${NC}"
-echo -e "${GREEN}================================${NC}"
-echo ""
-echo "Services Status:"
-systemctl status ssh-telegram-monitor --no-pager | head -5
-systemctl status telegram-action-handler --no-pager | head -5
-
-echo ""
-echo -e "${YELLOW}Important:${NC}"
-echo "1. Test by attempting SSH login with wrong password"
-echo "2. Check Telegram for notifications"
-echo "3. Monitor logs: journalctl -u ssh-telegram-monitor -f"
-echo ""
-echo -e "${GREEN}Your server is now protected!${NC}"
+systemctl restart ssh-telegram-monitor.service
+echo "Установка завершена. Отправьте боту /start."
+echo "Журнал: sudo journalctl -u ssh-telegram-monitor -f"

@@ -1,386 +1,261 @@
-# SSH Telegram Monitor 🔐
+# SSH Telegram Monitor
 
-![GitHub stars](https://img.shields.io/github/stars/SHLOMO77018/ssh-telegram-monitor)
-![GitHub release](https://img.shields.io/github/v/release/SHLOMO77018/ssh-telegram-monitor)
-![License](https://img.shields.io/github/license/SHLOMO77018/ssh-telegram-monitor)
-![GitHub issues](https://img.shields.io/github/issues/SHLOMO77018/ssh-telegram-monitor)
-![GitHub forks](https://img.shields.io/github/forks/SHLOMO77018/ssh-telegram-monitor)
+Мониторинг SSH-авторизаций и управление безопасностью Linux-сервера через Telegram. Версия **4.0.0** полностью переписана на JavaScript (Node.js), не требует Python, Docker, Pyrogram и дополнительных npm-пакетов.
 
-Real-time SSH authentication monitoring and automated blocking system with Telegram notifications for Linux servers.
+## Возможности
 
-## Features 🚀
+- Уведомления об успешных и неудачных SSH-авторизациях, завершении сессий, пользователе, IP-адресе, методе входа и времени.
+- История последних 500 событий, счётчики, отслеживаемые активные сессии, системная статистика.
+- Надёжное чтение журнала systemd: сохранение курсора и очереди уведомлений на диск, возобновление после перезапуска, обработка Telegram API 429 с `retry_after`.
+- Управление через Telegram: меню, кнопки, ручная и автоматическая блокировка IP через Fail2Ban, разблокировка, белый список, лимиты попыток, завершение отслеживаемых сессий.
+- Создание и удаление системных пользователей, просмотр, добавление и удаление SSH-ключей, блокировка пароля.
+- Подтверждение SSH-входа через Telegram (PAM), глобальные и персональные настройки 2FA, тайм-аут, список доверенных IP.
+- Настройки автоблокировки отдельно для пользователей, просмотр статуса Fail2Ban, безопасная перезагрузка конфигурации служб.
+- Личные уведомления или группа с пятью темами: успешные входы, ошибки, завершение сессий, 2FA и общие уведомления.
+- Необязательная геолокация публичных IP.
 
-- **Real-time SSH Monitoring**: Instant notifications for successful and failed SSH login attempts
-- **Auto-blocking**: Automatically blocks IPs after configurable failed attempts
-- **Advanced User Management Interface**:
-  - Full system user management via Telegram buttons
-  - Create/delete users directly from Telegram
-  - Per-user 2FA and Fail2Ban settings
-  - SSH key management (add/remove/view)
-- **Interactive Telegram UI (Pyrogram-based)**:
-  - Lightning-fast button responses
-  - Hebrew interface with intuitive navigation
-  - Real-time dashboard with system stats
-  - Service management controls
-- **2FA Authentication System**:
-  - PAM-integrated two-factor authentication
-  - Per-user 2FA configuration
-  - 30-second approval timeout
-  - Instant session termination for denied logins
-- **Telegram Group with Topics**:
-  - Organized notifications in 5 different topics/threads
-  - Separate channels for different event types
-- **Multi-layer Security**:
-  - Fail2ban integration
-  - UFW firewall rules
-  - iptables direct rules with tcp-reset
-  - Active session termination
-- **Smart Tracking**:
-  - Database of blocked IPs
-  - Failed attempts counter with time-based reset
-  - Prevents duplicate notifications for blocked IPs
+По умолчанию работает только мониторинг. Управление системой, блокировки и PAM включаются отдельно; обычная установка не меняет конфигурацию SSH, PAM или брандмауэра.
 
-## Screenshots 📱
+## Требования
 
-### Notification Examples:
-- ✅ Successful login notification with action buttons
-- ⚠️ Failed attempt warning (1/3, 2/3)
-- 🚫 Auto-block notification after 3 attempts
-- 🔓 Unblock confirmation
+- Linux с systemd/journald и OpenSSH (Ubuntu, Debian и другие совместимые дистрибутивы).
+- Node.js 22 или новее.
+- Telegram-бот, созданный через [@BotFather](https://t.me/BotFather).
+- Для функций управления системой, Fail2Ban и PAM — root. Для мониторинга достаточно доступа к журналу SSH.
 
-## Requirements 📋
+## Установка
 
-- Ubuntu/Debian Linux
-- Python 3.8+
-- Root access
-- Active Telegram bot
-
-## Installation 🛠️
-
-### Quick Install (Recommended)
 ```bash
-git clone https://github.com/SHLOMO77018/ssh-telegram-monitor.git
+git clone https://github.com/romanich237/ssh-telegram-monitor.git
 cd ssh-telegram-monitor
-sudo ./install_v3.sh
-```
-
-### Prerequisites
-
-1. **Create Telegram Bot:**
-   - Open Telegram and search for @BotFather
-   - Send `/newbot` and follow instructions
-   - Save your bot token
-
-2. **Create Telegram Group with Topics:**
-   - Create a new group in Telegram
-   - Go to Group Info → Edit → Enable "Topics"
-   - Add your bot as administrator with all permissions
-   - Get group ID (will be like `-100xxxxxxxxxx`)
-
-3. **Configure Environment:**
-```bash
 cp .env.example .env
+chmod 600 .env
 nano .env
 ```
 
-Required settings:
-- `BOT_TOKEN`: Your bot token from BotFather
-- `TELEGRAM_CHAT_ID`: Your personal chat ID
-- `GROUP_ID`: Your group ID with topics enabled
+Укажи токен бота и свой личный числовой Telegram ID:
 
-## Manual Installation 🔧
-
-### 1. Copy Scripts
-```bash
-cp *.py /usr/local/bin/
-cp *.sh /usr/local/bin/
-chmod +x /usr/local/bin/*.sh
-chmod +x /usr/local/bin/*.py
+```dotenv
+BOT_TOKEN=123456789:YOUR_TOKEN
+TELEGRAM_CHAT_ID=123456789
 ```
 
-### 2. Configure PAM for 2FA
-Edit `/etc/pam.d/sshd` and add after `@include common-auth`:
+Отправь боту `/start`. Если неизвестен личный ID или ID группы, запусти до запуска службы:
+
 ```bash
-# 2FA Authentication check
-auth required pam_exec.so quiet expose_authtok /usr/local/bin/ssh_2fa_check.sh
+node scripts/get-telegram-chat-id.js
 ```
 
-And at the end of the file:
+Проверь, что личный ID положительный. Для группы нужен отрицательный ID вида `-100…`.
+
+### Запуск через systemd (рекомендуется)
+
 ```bash
-session optional pam_exec.so seteuid /usr/local/bin/ssh_login_notify_v2.sh
+sudo bash install.sh
 ```
 
-### 3. Setup Systemd Services
+Служба работает от отдельного непривилегированного пользователя `ssh-monitor`, входит в группу `systemd-journal` и читает журнал SSH. Установщик переносит JavaScript-файлы в `/opt/ssh-telegram-monitor` и сохраняет конфигурацию в `/etc/ssh-telegram-monitor.env`. Если конфигурация уже существует, она не перезаписывается.
+
 ```bash
-# Create service files (see install_v3.sh for templates)
-systemctl daemon-reload
-systemctl enable telegram-ui-manager
-systemctl enable telegram-callback-handler
-systemctl enable ssh-failed-monitor
-systemctl start telegram-ui-manager
-systemctl start telegram-callback-handler
-systemctl start ssh-failed-monitor
+sudo systemctl status ssh-telegram-monitor
+sudo journalctl -u ssh-telegram-monitor -f
+sudo systemctl restart ssh-telegram-monitor
 ```
 
-### 4. Configure Fail2ban
+Если нужно изменить настройки установленной службы:
+
 ```bash
-cp config/jail.local.example /etc/fail2ban/jail.local
-systemctl restart fail2ban
+sudoedit /etc/ssh-telegram-monitor.env
+sudo systemctl restart ssh-telegram-monitor
 ```
 
-## Configuration ⚙️
+Для установки с административными функциями включи нужные параметры в `.env` (или в существующем `/etc/ssh-telegram-monitor.env`) и запусти:
 
-### Environment Variables (.env)
-```env
-# Bot credentials
-BOT_TOKEN=your_bot_token_here
-TELEGRAM_BOT_TOKEN=your_bot_token_here
-TELEGRAM_CHAT_ID=your_chat_id_here
+```bash
+sudo bash install.sh --privileged
+```
 
-# Group with topics
-GROUP_ID=-100your_group_id
-TELEGRAM_GROUP_ID=-100your_group_id
+Это явно разрешает запуск процесса от root. Не включай привилегированный режим, если нужны только уведомления. Не используй один токен одновременно с другим ботом или экземпляром монитора.
 
-# Pyrogram API (use defaults)
-API_ID=2040
-API_HASH=b18441a1ff607e10a989891a5462e627
+### Запуск через PM2
 
-# Security
-2FA_ENABLED=true
-2FA_TIMEOUT=30
+PM2 должен быть установлен отдельно. Для мониторинга используй пользователя, имеющего право читать SSH-журнал; например, добавь своего пользователя в группу журнала и повторно войди в систему:
+
+```bash
+sudo usermod -aG systemd-journal "$USER"
+```
+
+Затем:
+
+```bash
+pm2 start ecosystem.config.cjs
+pm2 save
+pm2 logs ssh-telegram-monitor
+```
+
+Для автоматического запуска после перезагрузки выполни `pm2 startup` и команду, которую напечатает PM2. После правок `.env`:
+
+```bash
+pm2 restart ssh-telegram-monitor --update-env
+```
+
+Для административного режима предпочтителен systemd: код и конфигурация должны принадлежать root и не записываться непривилегированными пользователями. Не запускай PM2 и systemd одновременно.
+
+### Без менеджера процессов
+
+```bash
+npm start
+```
+
+## Команды Telegram
+
+Команды управления принимаются только в личном чате владельца, заданного в `TELEGRAM_CHAT_ID`, а не от участников группы.
+
+| Команда | Действие |
+| --- | --- |
+| `/start`, `/menu` | Панель управления |
+| `/status` | Статус и статистика сервера |
+| `/history` | Последние авторизации |
+| `/sessions` | Отслеживаемые SSH-сессии |
+| `/users` | Список системных пользователей |
+| `/adduser имя` | Создать пользователя с заблокированным паролем |
+| `/deluser имя` | Удалить пользователя с подтверждением (без удаления домашнего каталога) |
+| `/keys имя` | Просмотреть SSH-ключи |
+| `/addkey имя ключ` | Добавить публичный SSH-ключ |
+| `/delkey имя номер` | Удалить выбранный ключ с подтверждением |
+| `/lockpassword имя` | Заблокировать пароль с подтверждением |
+| `/blocks` | Статус Fail2Ban |
+| `/block IP` | Заблокировать IP с подтверждением |
+| `/unblock IP` | Разблокировать IP |
+| `/security` | Настройки защиты |
+| `/attempts число` | Лимит попыток монитора |
+| `/userf2b имя on/off` | Автоблокировка монитора для пользователя |
+| `/enable2fa`, `/disable2fa` | Включить или отключить подтверждение входа |
+| `/user2fa имя on/off` | Персональная настройка 2FA |
+| `/init` | Создать темы в настроенной группе |
+| `/service` | Управление службой |
+
+## Настройки
+
+Полный список с комментариями — в [`.env.example`](.env.example).
+
+| Переменная | Назначение |
+| --- | --- |
+| `BOT_TOKEN` | Токен бота |
+| `TELEGRAM_CHAT_ID` | Личный ID владельца |
+| `GROUP_ID` | Группа для уведомлений (необязательно) |
+| `TOPIC_SUCCESS`, `TOPIC_FAILURE`, `TOPIC_SESSION`, `TOPIC_2FA`, `TOPIC_GENERAL` | ID существующих тем группы |
+| `ENABLE_SYSTEM_ADMIN` | Управление пользователями, ключами, сессиями и службами |
+| `MANAGED_USERS` | Имена существующих пользователей, которыми разрешено управлять, через запятую |
+| `ENABLE_BLOCKING` | Управление Fail2Ban |
+| `AUTO_BLOCK` | Автоматическая блокировка монитором |
+| `FAIL2BAN_JAIL` | Имя активного jail (по умолчанию sshd) |
+| `MAX_ATTEMPTS` | Лимит ошибок (3) |
+| `ATTEMPT_WINDOW_SECONDS` | Интервал подсчёта ошибок (600 секунд) |
+| `BLOCK_DURATION_HOURS` | Резервный срок для локального учёта, если Fail2Ban не вернул bantime |
+| `WHITELIST_IPS` | Доверенные IP через запятую |
+| `DISCONNECT_ON_BLOCK` | Завершать безопасно идентифицированные сессии при блокировке |
+| `2FA_ENABLED` | Разрешить Telegram 2FA после настройки PAM |
+| `2FA_TIMEOUT` | Время на подтверждение (30 секунд) |
+| `2FA_WHITELIST_IPS` | IP, для которых Telegram-подтверждение не требуется |
+| `SERVER_NAME` | Отображаемое название сервера (по умолчанию hostname) |
+| `STATE_DIR` | Каталог состояния с правами 0700 (в systemd — /var/lib/ssh-telegram-monitor) |
+| `GEOIP_ENABLED` | Геолокация: при включении публичный IP отправляется внешнему сервису ipwho.is |
+
+Настройки, изменённые через Telegram (лимит попыток, персональные настройки и глобальные переключатели), сохраняются в локальном состоянии. Не включай геолокацию, если IP-адреса нельзя передавать третьей стороне.
+
+### Управление пользователями
+
+```dotenv
+ENABLE_SYSTEM_ADMIN=true
+MANAGED_USERS=developer,deploy
+```
+
+После установки в привилегированном режиме можно добавлять пользователей через Telegram. Созданные ботом пользователи автоматически становятся управляемыми. Для существующих пользователей нужен явный список. Root и системные пользователи защищены от удаления и изменения ключей через бота.
+
+Ключи редактируются от UID/GID владельца, а не от root. Пароли не передаются в Telegram: при необходимости задай или измени пароль локально через `sudo passwd имя`. Не добавляй в `MANAGED_USERS` привилегированные учётные записи без необходимости.
+
+### Fail2Ban
+
+Установи Fail2Ban пакетным менеджером своей системы, например на Debian/Ubuntu:
+
+```bash
+sudo apt install fail2ban
+```
+
+Объедини [пример jail](config/jail.local.example) со своими текущими настройками, не перезаписывая существующие правила. Добавь свои доверенные IP также в `ignoreip` Fail2Ban. Убедись, что jail активен:
+
+```bash
+sudo systemctl enable --now fail2ban
+sudo fail2ban-client status sshd
+```
+
+Включи функции:
+
+```dotenv
+ENABLE_BLOCKING=true
+AUTO_BLOCK=true
 MAX_ATTEMPTS=3
-BLOCK_DURATION_HOURS=24
+ATTEMPT_WINDOW_SECONDS=600
+WHITELIST_IPS=203.0.113.10
 ```
 
-### Get Your Chat ID
+Подставь свой доверенный IP вместо примера. Фактическое время блокировки задаётся параметром `bantime` jail, например `24h`. Монитор не дублирует правила iptables и UFW, а использует настроенное действие Fail2Ban. Встроенный фильтр Fail2Ban действует независимо от настроек монитора (в том числе персональных исключений). Не блокируй собственный IP.
+
+### Подтверждение SSH-входа (PAM/2FA)
+
+**Опциональная настройка. Ошибка PAM или недоступность Telegram может заблокировать новые SSH-входы.** Перед изменением оставь открытой резервную root-сессию и проверь доступ к консоли провайдера. Установщик сознательно не редактирует PAM автоматически.
+
+1. В установленном окружении включи `2FA_ENABLED=true` и задай `2FA_TIMEOUT`.
+2. Установи службу с `--privileged`, проверь её статус и получение обычных уведомлений.
+3. Проверь появление сокета `/var/lib/ssh-telegram-monitor/pam.sock`; он должен принадлежать root и иметь права 0600.
+4. Сделай резервную копию `/etc/pam.d/sshd` и внимательно добавь строку из [примера](config/sshd.pam.example) в auth-стек после основной PAM-аутентификации. Не заменяй файл целиком. Используй реальный абсолютный путь к Node.js, полученный через `command -v node`. Не используй `expose_authtok`.
+5. Проверь настройки OpenSSH. Интеграция `pam_exec` действует, только когда SSH действительно выполняет PAM auth. Для входа по ключу с обязательным PAM-шагом требуется соответствующая конфигурация `AuthenticationMethods` (например, `publickey,keyboard-interactive:pam`), `UsePAM yes` и `KbdInteractiveAuthentication yes`. Системный PAM-стек может дополнительно требовать пароль. Не заменяй основную аутентификацию Telegram-подтверждением.
+6. Проверь синтаксис через `sudo sshd -t`, перечитай конфигурацию подходящей службы SSH, затем протестируй успешный вход, отказ и тайм-аут в новой сессии, не закрывая резервную.
+
+Запросы подтверждения приходят только в личный чат владельца. Отказ, истечение тайм-аута или недоступность локального сокета приводят к отказу дополнительного PAM-шага. Разрешение одноразовое, привязано к конкретному запросу и не сохраняется после перезапуска. Удалять монитор можно только после безопасного удаления его PAM-хука; простая остановка службы при установленном обязательном хуке может лишить доступа.
+
+### Группа с темами
+
+1. Создай группу и включи темы.
+2. Добавь бота администратором с правом управления темами и отправки сообщений.
+3. Заполни `GROUP_ID` и перезапусти монитор.
+4. Отправь `/init` из личного чата или из настроенной группы от имени владельца. Уже созданные монитором темы повторно не создаются.
+5. Если темы уже существуют, укажи их ID вручную в `.env`.
+
+Административные команды и подтверждения 2FA остаются в личном чате. Группа предназначена для уведомлений.
+
+## Обновление
+
+Для новой версии на systemd:
+
 ```bash
-python3 scripts/get_telegram_chat_id.py
-# Follow instructions and send /start to your bot
+cd ssh-telegram-monitor
+git pull --ff-only
+sudo bash install.sh
 ```
 
-## Usage 📱
+Если ранее использовался привилегированный режим, повтори установку с `--privileged`. Конфигурация и состояние сохраняются.
 
-### Main Menu System
-Send `/menu` to access the interactive control panel with:
-- 🎛 **Dashboard** - Real-time system status and statistics
-- 👥 **User Management** - Create/delete users, manage SSH keys
-- 🔐 **Security Settings** - Configure 2FA and Fail2Ban
-- 🚫 **Block Management** - View and unblock IPs
-- 📊 **Statistics** - Detailed login and security stats
-- ⚙️ **System Settings** - Restart services and system controls
+### Переход с версии 3.x (Python)
 
-### Telegram Commands
-- `/menu` - Open main control panel
-- `/adduser <username> [password]` - Create new system user
-- `/addkey <username> <ssh-key>` - Add SSH public key
-- `/block <IP>` - Manually block an IP
-- `/unblock <IP>` - Unblock an IP
-- `/enable2fa` - Enable global 2FA
-- `/disable2fa` - Disable global 2FA
-- `/status` - View system status
+Версия 4.0.0 несовместима со старыми Python-службами, файлами сессий Pyrogram и PAM-хуками. Оставь резервный SSH-доступ. Сохрани старые конфигурацию, списки блокировок и настройки PAM. Удали только строки старого монитора из PAM после проверки; не отключай основную аутентификацию. Проверь новый SSH-вход. Затем останови старые службы, работающие на твоём сервере (например, `telegram-ui-manager`, `telegram-callback-handler`, `ssh-failed-monitor`, `telegram-action-handler`, старый `ssh-telegram-monitor`). Проверь существующие правила Fail2Ban/UFW/iptables самостоятельно. Старые правила и пользователи не удаляются новой установкой.
 
-### User Management Features
-- **Create/Delete Users**: Full system user management
-- **SSH Key Management**: Add, remove, view SSH keys per user
-- **Per-User 2FA**: Enable/disable 2FA for specific users
-- **Per-User Fail2Ban**: Configure auto-blocking per user
-- **Password Management**: Set/reset user passwords
+Перенеси токен и ID в новую конфигурацию, затем установи версию 4. Не копируй старые JSON-файлы непосредственно в новый каталог состояния. Если старый токен или файл сессии Pyrogram когда-либо был опубликован в Git, отзови соответствующие средства авторизации и создай новый токен.
 
-### Interactive Buttons
-Each notification includes:
-- **✅ Approve / ❌ Deny** - For 2FA requests
-- **🚫 Block IP** - Immediately block and disconnect
-- **🔓 Unblock** - Remove all blocks
-- **📊 More Info** - Get detailed information
+## Проверка и диагностика
 
-### Service Management
 ```bash
-# Check status
-systemctl status ssh-telegram-monitor
-systemctl status telegram-action-handler
-
-# View logs
-journalctl -u ssh-telegram-monitor -f
-journalctl -u telegram-action-handler -f
-
-# Restart services
-systemctl restart ssh-telegram-monitor
-systemctl restart telegram-action-handler
+npm run check
+npm test
+sudo journalctl -t sshd -t sshd-session -n 25
+sudo journalctl -u ssh-telegram-monitor -n 50 --no-pager
 ```
 
-## File Structure 📁
+Используется системный журнал, поэтому набор событий зависит от OpenSSH и его уровня логирования. Монитор отслеживает сессии, успешный вход которых он увидел; сессии, существовавшие до первого запуска, могут отсутствовать в списке. Повторная доставка после аварии между отправкой и сохранением состояния иногда может продублировать уведомление; очередь рассчитана на 2000 сообщений и при переполнении сохраняет новые события, а число вытесненных показывает статус.
 
-```
-ssh-telegram-monitor/
-├── scripts/
-│   ├── ssh_telegram_notify.py      # Login notifications
-│   ├── ssh_monitor_advanced.py     # Failed attempts monitor
-│   ├── telegram_action_handler.py  # Handle Telegram buttons
-│   ├── get_telegram_chat_id.py     # Setup helper
-│   ├── ssh_login_notify.sh         # PAM script
-│   ├── kill_ssh_sessions.sh        # Session terminator
-│   └── unblock_ip_complete.sh      # Unblock helper
-├── systemd/
-│   ├── ssh-telegram-monitor.service
-│   └── telegram-action-handler.service
-├── config/
-│   ├── sshd.pam.example            # PAM configuration
-│   └── jail.local.example          # Fail2ban config
-├── docs/
-│   └── setup_guide.md
-├── .env.example
-├── README.md
-└── install.sh
-```
+Если уведомления не приходят, проверь доступ процесса к journald, токен, правильность личного ID, что владелец отправил боту `/start`, отсутствие webhook/другого polling-процесса и права бота в группе.
 
-## How It Works 🔍
+## Лицензия
 
-1. **SSH Login Detection**: PAM module triggers on every SSH session
-2. **Failed Attempts Tracking**: Monitors `/var/log/auth.log` for failures
-3. **Smart Blocking**:
-   - Counts attempts per IP
-   - Auto-blocks after threshold
-   - Maintains blocked IPs database
-4. **Notifications**:
-   - Sends detailed info via Telegram
-   - Includes location, ISP, attempt count
-   - Provides action buttons
-5. **Multi-layer Blocking**:
-   - Adds to Fail2ban
-   - Creates UFW rule
-   - Inserts iptables DROP
-   - Kills active sessions
-
-## Troubleshooting 🔨
-
-### No Notifications
-```bash
-# Check services
-systemctl status ssh-telegram-monitor
-systemctl status telegram-action-handler
-
-# Verify bot token
-curl https://api.telegram.org/bot<YOUR_TOKEN>/getMe
-
-# Check logs
-tail -f /var/log/ssh_telegram.log
-```
-
-### False Positives
-- Edit MAX_ATTEMPTS in .env
-- Whitelist IPs in UFW
-- Check `/var/run/ssh_blocked_ips.json`
-
-### Clear All Blocks
-```bash
-/usr/local/bin/unblock_ip_complete.sh <IP>
-```
-
-## Security Considerations 🔒
-
-- Keep bot token secret
-- Use strong SSH keys
-- Regular system updates
-- Monitor logs regularly
-- Implement rate limiting
-- Use VPN for admin access
-
-## Contributing 🤝
-
-1. Fork the repository
-2. Create feature branch
-3. Commit changes
-4. Push to branch
-5. Open Pull Request
-
-## License 📄
-
-MIT License - see LICENSE file
-
-## Author 👤
-
-Created with ❤️ for server security
-
-## Support 💬
-
-- Issues: [GitHub Issues](https://github.com/SHLOMO77018/ssh-telegram-monitor/issues)
-- Discussions: [GitHub Discussions](https://github.com/SHLOMO77018/ssh-telegram-monitor/discussions)
-
-## Changelog 📝
-
-### v3.0.0 (Latest)
-- **NEW: Complete UI Overhaul with Pyrogram**
-  - Lightning-fast button responses (10x faster)
-  - Full Hebrew interface
-  - Comprehensive menu system
-- **NEW: Advanced User Management**
-  - Create/delete system users from Telegram
-  - Manage SSH keys per user
-  - Per-user 2FA and Fail2Ban settings
-- **NEW: Interactive Dashboard**
-  - Real-time system statistics
-  - Service management controls
-  - Blocked IPs management with unblock buttons
-- **IMPROVED: 2FA System**
-  - PAM integration for reliable authentication
-  - Per-user configuration
-  - Better session handling
-
-### v2.0.0
-- **NEW: Telegram Group Topics Support**
-  - Organized notifications in 5 different topics/threads
-  - Separate channels for successful logins, failed attempts, session ends, 2FA, and general alerts
-- **NEW: 2FA Authentication System**
-  - Real-time approval/deny for SSH logins via Telegram
-  - 30-second timeout for 2FA requests
-  - Instant session termination for denied logins
-- **Improved: Enhanced callback handling**
-  - Better button response handling
-  - More detailed session information
-- **Added: Session end notifications**
-  - Track when users disconnect from SSH
-
-### v1.0.0
-- Initial release
-- Basic monitoring and notifications
-- Auto-blocking after 3 attempts
-- Interactive Telegram buttons
-- Multi-layer security implementation
-
-## Setup Telegram Group with Topics 🏢
-
-### Prerequisites for Group Features:
-1. Create a Telegram group (not a channel)
-2. Add your bot as administrator with these permissions:
-   - Delete messages
-   - Pin messages
-   - Manage topics
-3. **Enable Forums/Topics in group settings:**
-   - Go to Group Info → Edit → Toggle "Topics" ON
-4. Get your group ID (it will look like `-1003066710155`)
-
-### Configure Group Features:
-```bash
-# Edit .env file
-TELEGRAM_GROUP_ID=-1003066710155
-2FA_ENABLED=true
-2FA_TIMEOUT=30
-```
-
-### Initialize Topics:
-After enabling forums in your group:
-```bash
-# Run in the group chat
-/init
-```
-
-This will create 5 topics:
-- ✅ **Successful Logins** - All successful SSH authentications
-- ❌ **Failed Logins** - Failed attempts and auto-blocks
-- 🚪 **Session End** - Notifications when SSH sessions end
-- 🔐 **2FA Approval** - Two-factor authentication requests
-- 📢 **General** - System alerts and general notifications
-
----
-
-⭐ Star this repo if it helps secure your server!
+MIT — [LICENSE](LICENSE). Основано на [SSH Telegram Monitor](https://github.com/SHLOMO77018/ssh-telegram-monitor). Авторские права оригинального проекта сохранены.
