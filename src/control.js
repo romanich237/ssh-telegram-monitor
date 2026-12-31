@@ -54,7 +54,7 @@ export function createControl(config, state, telegram, stop) {
     state.save();
   }
   const commands = {
-    start: async () => chatSend('SSH Telegram Monitor • 4.0.0\nУправление сервером: ' + config.server, menu),
+    start: async () => chatSend('SSH Telegram Monitor • 4.0.1\nУправление сервером: ' + config.server, menu),
     menu: async () => commands.start(),
     status: async () => chatSend(dashboard(config, state), menu),
     history: async () => chatSend('📊 Последние события\n' + (d.history.slice(-15).reverse().map(e => new Date(e.time).toLocaleString('ru-RU') + ' | ' + labels[e.type] + ' | ' + e.user + ' | ' + (e.ip || '—')).join('\n') || 'Пока нет событий'), menu),

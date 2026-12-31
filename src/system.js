@@ -87,7 +87,7 @@ export function dashboard(config, state) {
   const total = os.totalmem(), free = os.freemem();
   return [
     '🖥 ' + config.server,
-    'Версия: 4.0.0',
+    'Версия: 4.0.1',
     'Система: ' + os.platform() + ' ' + os.release(),
     'Аптайм: ' + Math.floor(os.uptime() / 3600) + ' ч.',
     'Нагрузка: ' + os.loadavg().map(n => n.toFixed(2)).join(' / '),

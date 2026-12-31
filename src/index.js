@@ -152,7 +152,7 @@ async function main() {
       { command: 'users', description: 'Пользователи' }, { command: 'blocks', description: 'Блокировки' }, { command: 'security', description: 'Безопасность' }
     ] }).catch(() => {});
     control.startPam();
-    console.log('SSH Telegram Monitor 4.0.0 запущен:', config.server);
+    console.log('SSH Telegram Monitor 4.0.1 запущен:', config.server);
     const cleanup = setInterval(() => {
       const now = Date.now();
       for (const [ip, item] of Object.entries(state.data.attempts)) if (now - item.last > config.attemptWindow) delete state.data.attempts[ip];
