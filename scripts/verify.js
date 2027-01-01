@@ -248,3 +248,31 @@ test('старый ipwho.is только при явном включении',a
   });
   assert.match(value,/Example ISP, AS123/);
 });
+
+test('локальный PostgreSQL без TLS разрешён только для loopback',async()=>{
+  const {postgresOptions}=await import('../src/postgres.js');
+  const base={databaseLocal:true,databaseInstance:'server-1',databaseUrl:'postgresql://monitor:pass@127.0.0.1:5433/db?sslmode=disable'};
+  const opts=postgresOptions(base);
+  assert.equal(opts.host,'127.0.0.1');assert.equal(opts.port,5433);assert.equal(opts.ssl,false);
+  assert.equal(postgresOptions({...base,databaseUrl:'postgresql://monitor:pass@[::1]:5432/db?sslmode=disable'}).ssl,false);
+  assert.throws(()=>postgresOptions({...base,databaseUrl:'postgresql://monitor:pass@example.com/db?sslmode=disable'}),/только/);
+  assert.throws(()=>postgresOptions({...base,databaseUrl:'postgresql://monitor:pass@192.168.1.1/db?sslmode=disable'}),/только/);
+  assert.throws(()=>postgresOptions({...base,databaseLocal:false}),/TLS/);
+});
+test('настройщик сохраняет локальную БД, не раскрывает URI и сохраняет права 0600',async t=>{
+  const {execFileSync}=await import('node:child_process');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'monitor-local-db-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'.env');
+  fs.writeFileSync(file,'# config\nDATABASE_TYPE=sqlite\nDATABASE_SSL_CA=/old/ca.pem\n');
+  const uri='postgresql://monitor:temporary-secret@127.0.0.1:5433/db?sslmode=disable';
+  const env={...process.env,SETUP_DB_TYPE:'postgres',SETUP_DATABASE_LOCAL:'true',SETUP_DATABASE_URL:uri};
+  execFileSync(process.execPath,['scripts/setup-env.js','configure',file],{env});
+  const get=key=>execFileSync(process.execPath,['scripts/setup-env.js','get',file,key],{encoding:'utf8'}).trim();
+  assert.equal(get('DATABASE_LOCAL'),'true');
+  assert.equal(get('DATABASE_HAS_URL'),'true');
+  assert.match(fs.readFileSync(file,'utf8'),/DATABASE_SSL_CA=''/);
+  assert.equal(fs.statSync(file).mode&0o777,0o600);
+  execFileSync(process.execPath,['scripts/setup-env.js','configure',file],{env:{...process.env,SETUP_DB_TYPE:'postgres',SETUP_DATABASE_LOCAL:'true',SETUP_DATABASE_URL:''}});
+  assert.ok(fs.readFileSync(file,'utf8').includes(uri));
+});

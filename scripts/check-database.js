@@ -9,6 +9,6 @@ try{
   await client.connect();
   const result=await client.query('SELECT 1 AS ok');
   if(result.rows[0]?.ok!==1)throw new Error('Не удалось проверить соединение');
-  console.log('PostgreSQL: TLS-подключение успешно');
-}catch(error){console.error('Не удалось подключиться к PostgreSQL. Проверьте DATABASE_URL, сертификат, сеть и права БД. Код: '+(error.code||'connection'));process.exitCode=1;}
+  console.log(config.databaseLocal?'PostgreSQL: локальное подключение успешно':'PostgreSQL: TLS-подключение успешно');
+}catch(error){console.error('Не удалось подключиться к PostgreSQL. Проверьте DATABASE_URL, сеть, права БД и сертификат (для внешнего сервера). Код: '+(error.code||'connection'));process.exitCode=1;}
 finally{await client?.end().catch(()=>{});}

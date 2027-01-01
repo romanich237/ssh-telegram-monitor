@@ -1,22 +1,29 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 
-// Настройки облачной БД: шифрование и проверка сертификата обязательны.
+// TLS обязателен для внешней БД; локальный явно выбранный сервер допускает loopback без TLS.
 export function postgresOptions(config) {
   let url;
   try {url=new URL(config.databaseUrl);}catch{throw new Error('DATABASE_URL должен быть PostgreSQL URI');}
   if(!['postgres:','postgresql:'].includes(url.protocol)||!url.hostname||!url.username||!url.pathname.slice(1)||url.hash)throw new Error('Некорректный DATABASE_URL');
   const mode=url.searchParams.get('sslmode');
-  if(mode&&!['require','verify-ca','verify-full'].includes(mode))throw new Error('Для PostgreSQL требуется защищённое TLS-подключение');
+  const host=url.hostname.replace(/^\[|\]$/g,'');
+  const local=config.databaseLocal===true;
+  if(local) {
+    if(!['127.0.0.1','::1'].includes(host))throw new Error('DATABASE_LOCAL разрешён только для 127.0.0.1 или ::1');
+    if(mode&&mode!=='disable')throw new Error('Локальный PostgreSQL использует sslmode=disable');
+    if(url.searchParams.get('channel_binding')==='require')throw new Error('channel_binding требует TLS');
+    if(config.databaseSSLCA)throw new Error('Для DATABASE_LOCAL не требуется DATABASE_SSL_CA');
+  } else if(mode&&!['require','verify-ca','verify-full'].includes(mode))throw new Error('Для PostgreSQL требуется защищённое TLS-подключение');
   // Не передаём URI напрямую драйверу: параметры sslmode URI могут заменить объект ssl.
   const allowed=new Set(['sslmode','channel_binding','application_name','connect_timeout','pgbouncer']);
   for(const key of url.searchParams.keys())if(!allowed.has(key))throw new Error('Неподдерживаемый параметр DATABASE_URL: '+key);
   if(url.searchParams.get('pgbouncer')==='true')throw new Error('Используйте прямое соединение или session pooler, а не transaction pooler');
   if(!/^[a-zA-Z0-9._-]{1,100}$/.test(config.databaseInstance))throw new Error('Некорректный DATABASE_INSTANCE');
-  const ssl={rejectUnauthorized:true};
-  if(config.databaseSSLCA)ssl.ca=fs.readFileSync(config.databaseSSLCA,'utf8');
+  const ssl=local?false:{rejectUnauthorized:true};
+  if(!local&&config.databaseSSLCA)ssl.ca=fs.readFileSync(config.databaseSSLCA,'utf8');
   return {
-    host:url.hostname.replace(/^\[|\]$/g,''),port:Number(url.port)||5432,
+    host,port:Number(url.port)||5432,
     user:decodeURIComponent(url.username),password:decodeURIComponent(url.password),database:decodeURIComponent(url.pathname.slice(1)),
     ssl,enableChannelBinding:url.searchParams.get('channel_binding')==='require',
     connectionTimeoutMillis:10000,query_timeout:15000,statement_timeout:12000,keepAlive:true,

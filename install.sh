@@ -2,7 +2,7 @@
 # Установка и обновление с резервной копией. PAM/sshd_config/брандмауэр не изменяются.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-mode=auto; action=install; setup=false; noninteractive=false
+mode=auto; action=install; setup=false; noninteractive=false; local_requested=false
 source scripts/install-deps.sh
 for arg in "$@"; do
   case "$arg" in
@@ -11,26 +11,54 @@ for arg in "$@"; do
     --monitor-only) mode=monitor ;;
     --setup) setup=true ;;
     --non-interactive) noninteractive=true ;;
+    --local-postgres) local_requested=true ;;
     --rollback) action=rollback ;;
     --uninstall) action=uninstall ;;
     --pm2) action=pm2 ;;
-    *) echo "Использование: $0 [--setup] [--monitor-only|--isolated|--privileged|--pm2|--rollback|--uninstall]"; exit 1 ;;
+    *) echo "Использование: $0 [--setup] [--local-postgres] [--monitor-only|--isolated|--privileged|--pm2|--rollback|--uninstall]"; exit 1 ;;
   esac
 done
+provision_local(){
+  local file=$1 marker has_uri uri=''
+  marker=$("$node_bin" scripts/setup-env.js get "$file" DATABASE_LOCAL)
+  has_uri=$("$node_bin" scripts/setup-env.js get "$file" DATABASE_HAS_URL)
+  if [[ $marker =~ ^(true|1)$ && $has_uri == true ]];then
+    echo 'Локальная PostgreSQL уже настроена, используем существующую БД.'
+  else
+    if [[ $EUID -eq 0 ]];then uri=$(bash scripts/install-postgres.sh)
+    else echo 'Для установки локального PostgreSQL будет запрошен sudo.' >&2;uri=$(sudo bash scripts/install-postgres.sh);fi
+    [[ $uri == postgresql://* ]]||{ echo 'Не удалось получить URI локальной БД';return 1; }
+  fi
+  SETUP_DB_TYPE=postgres SETUP_DATABASE_LOCAL=true SETUP_DATABASE_URL="$uri" "$node_bin" scripts/setup-env.js configure "$file"
+  unset uri
+}
 configure_db(){
-  local file=$1 current choice url='' instance='' ca='' auto interval allow_pam
+  local file=$1 current choice url='' instance='' ca='' auto interval allow_pam local_db display
   current=$("$node_bin" scripts/setup-env.js get "$file" DATABASE_TYPE);current=${current:-sqlite}
-  echo "База данных: 1 — SQLite (локально), 2 — PostgreSQL (облачная). Сейчас: $current"
+  local_db=$("$node_bin" scripts/setup-env.js get "$file" DATABASE_LOCAL);local_db=${local_db:-false}
+  [[ $local_db != 1 ]] || local_db=true;[[ $local_db != 0 ]] || local_db=false
+  display=$current;[[ $current != postgres || $local_db != true ]]||display='PostgreSQL (локально)'
+  echo "База данных сейчас: $display"
+  echo '1 — SQLite (локально)'
+  echo '2 — PostgreSQL (существующая внешняя/облачная БД, например Neon или Supabase)'
+  echo '3 — Установить PostgreSQL на этом сервере (Ubuntu/Debian)'
   read -rp "Выберите [оставить текущую]: " choice
   case "${choice:-keep}" in
     1) if [[ $current == postgres ]];then
-         echo 'Данные PostgreSQL не переносятся обратно автоматически. Облачная база останется нетронутой.'
+         echo 'Данные PostgreSQL не переносятся обратно автоматически. Существующая БД останется нетронутой.'
          read -rp 'Переключиться на локальную SQLite? [y/N]: ' confirm;[[ $confirm =~ ^[yY]$ ]]||return 1
        fi; current=sqlite ;;
     2) current=postgres
-       read -rsp 'PostgreSQL URI (скрыт; Enter — сохранить ранее указанный): ' url;echo
+       read -rsp 'PostgreSQL URI (скрыт; Enter — сохранить ранее указанный внешний URI): ' url;echo
+       if [[ $local_db == true && -z $url ]];then echo 'При переходе на внешний PostgreSQL укажите новый URI';return 1;fi
+       local_db=false
        read -rp 'Уникальный ID инстанса [hostname/текущий]: ' instance
        read -rp 'Путь к CA-сертификату [системные CA/текущий]: ' ca ;;
+    3) if [[ $current == postgres && $local_db != true ]];then
+         echo 'Внешняя PostgreSQL останется нетронутой; её данные не переносятся автоматически.'
+         read -rp 'Создать отдельную локальную БД? [y/N]: ' confirm;[[ $confirm =~ ^[yY]$ ]]||return 1
+       fi
+       provision_local "$file";current=postgres;local_db=true ;;
     keep) ;;
     *) echo 'Некорректный выбор';return 1;;
   esac
@@ -47,7 +75,7 @@ configure_db(){
       if [[ $choice =~ ^[yY]$ ]];then allow_pam=true;else allow_pam=false;fi
     fi
   fi
-  SETUP_DB_TYPE="$current" SETUP_DATABASE_URL="$url" SETUP_DATABASE_INSTANCE="$instance" SETUP_DATABASE_CA="${ca:-}" SETUP_AUTO_UPDATE="$auto" SETUP_AUTO_INTERVAL="$interval" SETUP_ALLOW_PAM="$allow_pam" "$node_bin" scripts/setup-env.js configure "$file"
+  SETUP_DB_TYPE="$current" SETUP_DATABASE_LOCAL="$local_db" SETUP_DATABASE_URL="$url" SETUP_DATABASE_INSTANCE="$instance" SETUP_DATABASE_CA="${ca:-}" SETUP_AUTO_UPDATE="$auto" SETUP_AUTO_INTERVAL="$interval" SETUP_ALLOW_PAM="$allow_pam" "$node_bin" scripts/setup-env.js configure "$file"
   unset url
 }
 npm_for(){
@@ -74,7 +102,8 @@ if [[ $action == pm2 ]]; then
       sed -i "s|^BOT_TOKEN=.*|BOT_TOKEN=$token|;s|^TELEGRAM_CHAT_ID=.*|TELEGRAM_CHAT_ID=$owner|" .env;unset token owner
     else echo 'Заполните .env и повторите запуск';exit 0;fi
   fi
-  if ! $noninteractive && [[ -t 0 ]] && { $setup||$pm_fresh; };then configure_db .env;fi
+  if $local_requested;then provision_local .env
+  elif ! $noninteractive && [[ -t 0 ]] && { $setup||$pm_fresh; };then configure_db .env;fi
   db_type=$("$node_bin" scripts/setup-env.js get .env DATABASE_TYPE)
   [[ $db_type != postgres ]] || npm_for "$PWD"
   "$node_bin" scripts/check-database.js
@@ -203,8 +232,10 @@ use_helper=false; [[ $mode != isolated ]] || use_helper=true
 candidate=$(mktemp /etc/ssh-telegram-monitor.env.candidate.XXXXXX)
 cp "$environment" "$candidate";chmod 0600 "$candidate"
 trap 'rm -f "$candidate"' EXIT
-if ! $noninteractive && [[ -t 0 ]] && { $setup||$fresh; };then configure_db "$candidate";fi
+if $local_requested;then provision_local "$candidate"
+elif ! $noninteractive && [[ -t 0 ]] && { $setup||$fresh; };then configure_db "$candidate";fi
 db_type=$("$node_bin" scripts/setup-env.js get "$candidate" DATABASE_TYPE);db_type=${db_type:-sqlite}
+db_local=$("$node_bin" scripts/setup-env.js get "$candidate" DATABASE_LOCAL)
 ENV_FILE="$candidate" STATE_DIR=/var/lib/ssh-telegram-monitor USE_PRIVILEGED_HELPER="$use_helper" "$node_bin" --input-type=module -e 'import {loadConfig} from "./src/config.js";const c=loadConfig();if(process.argv[1]==="monitor"&&(c.systemAdmin||c.blocking||c.twoFA))throw Error("Выберите --isolated или --privileged");if(c.twoFA&&process.argv[1]!=="root")throw Error("PAM нужен --privileged");' "$mode"
 for file in src/*.js;do "$node_bin" --check "$file";done
 # Код сохраняется в staging до остановки текущей службы.
@@ -252,6 +283,9 @@ old="$target.previous.$(date +%s)"
 [[ ! -e $target ]] || mv "$target" "$old"
 mv "$stage" "$target"
 sed -e "s|@RUN_USER@|$run_user|g" -e "s|@RUN_GROUP@|$run_group|g" -e "s|@NODE@|$node_bin|g" -e "s|@HELPER@|$use_helper|g" systemd/ssh-telegram-monitor.service > "$units/$service"
+if [[ $db_type == postgres && $db_local =~ ^(true|1)$ ]];then
+  sed -i '/^After=network-online.target$/a After=postgresql.service' "$units/$service"
+fi
 if [[ $run_user != root ]];then
   sed -i '/^NoNewPrivileges=true$/a ProtectSystem=strict\nPrivateTmp=true\nProtectHome=read-only\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nCapabilityBoundingSet=' "$units/$service"
 fi

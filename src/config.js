@@ -41,6 +41,7 @@ export function loadConfig(env = process.env) {
   const config = {
     token, owner, group, topics, jail, mode,
     databaseType:read('DATABASE_TYPE','sqlite').toLowerCase(),
+    databaseLocal:flag('DATABASE_LOCAL'),
     databaseUrl:read('DATABASE_URL'),
     databaseInstance:read('DATABASE_INSTANCE')||os.hostname(),
     databaseSSLCA:read('DATABASE_SSL_CA'),

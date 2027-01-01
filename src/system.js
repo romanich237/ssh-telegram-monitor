@@ -101,7 +101,7 @@ export function dashboard(config, state,health={}) {
   return [
     '🖥 ' + config.server,
     'Версия: '+VERSION,
-    'База данных: '+(state.backend==='postgres'?'PostgreSQL':'SQLite'),
+    'База данных: '+(state.backend==='postgres'?(config.databaseLocal?'PostgreSQL (локально)':'PostgreSQL'):'SQLite'),
     'Система: ' + os.platform() + ' ' + os.release(),
     'Аптайм: ' + Math.floor(os.uptime() / 3600) + ' ч.',
     'Нагрузка: ' + os.loadavg().map(n => n.toFixed(2)).join(' / '),
