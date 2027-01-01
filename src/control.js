@@ -46,10 +46,10 @@ export function createControl(config, state, telegram, stop, health={}) {
     const ctx=context.getStore();const chat=ctx?.id||config.owner;
     if(markup&&ctx?.role&&ctx.role!=='owner')markup={inline_keyboard:markup.inline_keyboard.map(row=>row.filter(b=>allowed(ctx.role,b.callback_data.split(':')[0])||b.callback_data==='noop')).filter(row=>row.length)};
     if(ctx?.messageId && markup) {
-      try {return await telegram.call('editMessageText',{chat_id:chat,message_id:ctx.messageId,text:String(text).slice(0,4000),reply_markup:markup},1,2);}
+      try {return await telegram.call('editMessageText',{chat_id:chat,message_id:ctx.messageId,text:String(text).slice(0,4000),reply_markup:markup,...(String(text).includes('IPinfo (https://ipinfo.io/)')?{link_preview_options:{is_disabled:true}}:{})},1,2);}
       catch(error){if(error.code!==400)throw error;}
     }
-    return telegram.send(chat,text,markup?{reply_markup:markup}:{},2);
+    return telegram.send(chat,text,{...(markup?{reply_markup:markup}:{}),...(String(text).includes('IPinfo (https://ipinfo.io/)')?{link_preview_options:{is_disabled:true}}:{})},2);
   };
   const clearButtons=(chat,id)=>telegram.call('editMessageReplyMarkup',{chat_id:chat,message_id:id,reply_markup:{inline_keyboard:[]}},1,3).catch(()=>{});
   const confirm = async (label, action) => {
@@ -94,7 +94,7 @@ export function createControl(config, state, telegram, stop, health={}) {
     searchhelp:async()=>chatSend('🔎 /search IP или пользователь — поиск истории',menu),
     search:async(...parts)=>{const term=parts.join(' ').toLowerCase();if(!term)throw new Error('Укажите IP или пользователя');await chatSend('🔎 Результаты\n'+(d.history.filter(e=>[e.ip,e.user,e.server].some(x=>String(x||'').toLowerCase().includes(term))).slice(-15).reverse().map(e=>new Date(e.time).toLocaleString('ru-RU')+' · '+e.type+' · '+e.user+' · '+(e.ip||'—')).join('\n')||'Ничего не найдено'),menu);},
     iphelp:async()=>chatSend('🌐 /ip адрес — история и сеть\n/whitelist add|del IP/CIDR\n/blacklist add|del IP/CIDR\n/block IP [секунд] — временная блокировка (если поддерживает jail)',menu),
-    ip:async raw=>{const ip=normalizeIP(raw);if(!ip)throw new Error('Укажите IP');const list=d.history.filter(e=>e.ip===ip);const geo=config.geoIP?await geoInfo(ip):'';const info=geo?'\n'+geo:'';await chatSend('🌐 '+ip+info+'\nСобытий: '+list.length+'\nБелый список: '+(matchesIP(ip,[...config.whitelist,...(d.settings.whitelist||[])])?'да':'нет')+'\nПоследние: '+list.slice(-10).map(e=>'\n'+new Date(e.time).toLocaleString('ru-RU')+' · '+e.user+' · '+e.type).join(''),menu);},
+    ip:async raw=>{const ip=normalizeIP(raw);if(!ip)throw new Error('Укажите IP');const list=d.history.filter(e=>e.ip===ip);const geo=await geoInfo(ip,config);const info=geo?'\n'+geo:'';await chatSend('🌐 '+ip+info+'\nСобытий: '+list.length+'\nБелый список: '+(matchesIP(ip,[...config.whitelist,...(d.settings.whitelist||[])])?'да':'нет')+'\nПоследние: '+list.slice(-10).map(e=>'\n'+new Date(e.time).toLocaleString('ru-RU')+' · '+e.user+' · '+e.type).join(''),menu);},
     whitelist:async(op,rule)=>changeList('whitelist',op,rule),
     blacklist:async(op,rule)=>changeList('blacklist',op,rule),
     notifications:async()=>chatSend('🔔 Категории уведомлений\n2FA и безопасность всегда включены.',keyboard(...['success','failure','session','general','sudo','sftp'].map(k=>[button((d.settings.notifications?.[k]===false?'❌ ':'✅ ')+labels[k],'notify:'+k)]),[button('Назад','menu')])),

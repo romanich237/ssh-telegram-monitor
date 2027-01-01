@@ -61,6 +61,9 @@ export function loadConfig(env = process.env) {
     stateDir: path.resolve(read('STATE_DIR', './data')),
     server: read('SERVER_NAME') || os.hostname(),
     geoIP: flag('GEOIP_ENABLED'),
+    ipinfoToken:read('IPINFO_TOKEN'),
+    ipinfoMode:read('IPINFO_MODE','lite').toLowerCase(),
+    ipinfoShowLocation:read('IPINFO_TOKEN')?flag('IPINFO_SHOW_LOCATION',true):true,
     systemAdmin: flag('ENABLE_SYSTEM_ADMIN'),
     managedUsers: list('MANAGED_USERS'),
     blocking: flag('ENABLE_BLOCKING'),
@@ -74,6 +77,7 @@ export function loadConfig(env = process.env) {
     twoFATimeout: number('2FA_TIMEOUT', 30, 10, 120),
     twoFAWhitelist: ipList('2FA_WHITELIST_IPS')
   };
+  if(config.ipinfoToken&&!['lite','core','legacy'].includes(config.ipinfoMode))throw new Error('IPINFO_MODE должен быть lite, core или legacy');
   if(!['sqlite','postgres'].includes(config.databaseType))throw new Error('DATABASE_TYPE должен быть sqlite или postgres');
   if(config.databaseType==='postgres'&&!config.databaseUrl)throw new Error('Укажите DATABASE_URL для PostgreSQL');
   if(config.databaseType==='postgres'&&!/^[a-zA-Z0-9._-]{1,100}$/.test(config.databaseInstance))throw new Error('Некорректный DATABASE_INSTANCE');

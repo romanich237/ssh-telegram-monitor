@@ -106,9 +106,10 @@ export async function deliverOne(config, state, telegram) {
   const target = config.group || config.owner;
   const topics = state.data.topics.group === config.group ? state.data.topics : {};
   const topic = config.topics[item.kind] || topics[item.kind] || (['sudo','sftp','security'].includes(item.kind)?config.topics.general||topics.general:null);
-  const info = config.geoIP ? await geoInfo(item.ip) : '';
-  const text = item.text + (info ? '\nГеолокация: ' + info : '');
+  const info = await geoInfo(item.ip,config);
+  const text = item.text + (info ? '\nИнформация об IP: ' + info : '');
   const extra = {};
+  if(info&&config.ipinfoToken)extra.link_preview_options={is_disabled:true};
   if (config.group && topic) extra.message_thread_id = topic;
   if (!config.group && item.buttons) extra.reply_markup = item.buttons;
   try {
@@ -116,7 +117,7 @@ export async function deliverOne(config, state, telegram) {
   } catch (error) {
     let failure=error;
     if(config.group && [400,403].includes(error.code)) {
-      try {await telegram.send(config.owner,text,item.buttons?{reply_markup:item.buttons}:{},item.priority?2:0,1);failure=null;}
+      try {await telegram.send(config.owner,text,{...(item.buttons?{reply_markup:item.buttons}:{}),...(info&&config.ipinfoToken?{link_preview_options:{is_disabled:true}}:{})},item.priority?2:0,1);failure=null;}
       catch(err){failure=err;}
     }
     if(failure) {

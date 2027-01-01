@@ -199,3 +199,52 @@ test('облачная конфигурация и автообновление 
   assert.equal(config.databaseType,'postgres');assert.equal(config.autoUpdate,true);assert.equal(config.autoUpdateInterval,12);
   assert.throws(()=>setup(t,{DATABASE_TYPE:'postgres'}),/DATABASE_URL/);
 });
+
+test('IPinfo не выполняет запросы без токена и для приватных IP',async()=>{
+  const {geoInfo}=await import('../src/geo.js');
+  const request=async()=>{throw new Error('Запрос не должен выполняться');};
+  let calls=0;
+  const count=async(...args)=>{calls++;return request(...args);};
+  assert.equal(await geoInfo('8.8.8.8',{ipinfoToken:'   ',geoIP:false},count),'');
+  assert.equal(await geoInfo('192.168.1.1',{ipinfoToken:'secret'},count),'');
+  assert.equal(await geoInfo('::ffff:10.1.2.3',{ipinfoToken:'secret'},count),'');
+  assert.equal(calls,0);
+});
+test('IPinfo Lite, отключение локации и кэширование',async()=>{
+  const {geoInfo}=await import('../src/geo.js');
+  let calls=0;
+  const request=async(url,options)=>{
+    calls++;const u=new URL(url);
+    assert.equal(u.hostname,'api.ipinfo.io');assert.equal(u.pathname,'/lite/8.8.8.8');assert.equal(u.searchParams.get('token'),'test-lite');assert.equal(options.redirect,'error');
+    return {ok:true,json:async()=>({country:'United States',asn:'AS15169',as_name:'Google LLC'})};
+  };
+  const config={ipinfoToken:'test-lite',ipinfoMode:'lite'};
+  const a=await geoInfo('8.8.8.8',config,request);
+  assert.match(a,/United States.*AS15169.*Google LLC.*IPinfo/);
+  assert.equal(await geoInfo('8.8.8.8',config,request),a);
+  assert.equal(calls,1);
+  const b=await geoInfo('8.8.8.8',{...config,ipinfoShowLocation:false},request);
+  assert.doesNotMatch(b,/United States/);assert.match(b,/AS15169/);
+});
+test('IPinfo Core и безопасная обработка 429 без fallback',async()=>{
+  const {geoInfo}=await import('../src/geo.js');
+  const core=await geoInfo('1.1.1.1',{ipinfoToken:'test-core',ipinfoMode:'core'},async url=>{
+    assert.equal(new URL(url).pathname,'/lookup/1.1.1.1');
+    return {ok:true,json:async()=>({geo:{country:'Australia',region:'Queensland',city:'Brisbane'},asn:{asn:'AS13335',name:'Cloudflare'}})};
+  });
+  assert.match(core,/Australia.*Brisbane.*AS13335/);
+  let calls=0;
+  const limited=async()=>{calls++;return {ok:false,status:429,headers:{get:()=> '120'}};};
+  const conf={ipinfoToken:'test-limited',geoIP:true};
+  assert.equal(await geoInfo('8.8.4.4',conf,limited),'');
+  assert.equal(await geoInfo('9.9.9.9',conf,limited),'');
+  assert.equal(calls,1);
+});
+test('старый ipwho.is только при явном включении',async()=>{
+  const {geoInfo}=await import('../src/geo.js');
+  const value=await geoInfo('208.67.222.222',{ipinfoToken:'',geoIP:true},async url=>{
+    assert.equal(new URL(url).hostname,'ipwho.is');
+    return {ok:true,json:async()=>({success:true,country:'USA',city:'Example',connection:{isp:'Example ISP',asn:123}})};
+  });
+  assert.match(value,/Example ISP, AS123/);
+});

@@ -6,7 +6,7 @@
 
 Получайте уведомления о входах в реальном времени, контролируйте активные сессии, управляйте блокировками IP-адресов и защищайте доступ к серверу с помощью двухфакторной аутентификации.
 
-[![Версия](https://img.shields.io/badge/версия-4.2.0-2563eb?style=flat-square)](https://github.com/romanich237/ssh-telegram-monitor)
+[![Версия](https://img.shields.io/badge/версия-4.2.1-2563eb?style=flat-square)](https://github.com/romanich237/ssh-telegram-monitor)
 [![Node.js](https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![JavaScript](https://img.shields.io/badge/JavaScript-ES_Modules-F7DF1E?style=flat-square&logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)
 [![Linux](https://img.shields.io/badge/платформа-Linux-FCC624?style=flat-square&logo=linux&logoColor=black)](https://www.kernel.org/)
@@ -387,9 +387,23 @@ DATABASE_SSL_CA=
 | --- | --- |
 | `SERVER_NAME` | Отображаемое имя сервера (по умолчанию hostname) |
 | `STATE_DIR` | Каталог состояния с правами 0700 (в systemd — /var/lib/ssh-telegram-monitor) |
-| `GEOIP_ENABLED` | Геолокация публичных IP через ipwho.is (по умолчанию отключена) |
+| `IPINFO_TOKEN` | Токен IPinfo. Пустое значение отключает IPinfo |
+| `IPINFO_MODE` | `lite` (бесплатный API), `core` (платный) или `legacy` (старый API) |
+| `IPINFO_SHOW_LOCATION` | `true` — показывать страну/город, если они доступны; `false` — только сведения о сети |
+| `GEOIP_ENABLED` | Старый провайдер ipwho.is, только при пустом IPINFO_TOKEN и явном включении |
 
 Настройки, изменённые через Telegram (лимит попыток, персональные настройки и глобальные переключатели), сохраняются в локальном состоянии. При включении геолокации публичные IP передаются стороннему сервису.
+
+Чтобы подключить [IPinfo Lite](https://ipinfo.io/lite), получите [токен в IPinfo](https://ipinfo.io/dashboard/lite) и добавьте его в конфигурацию:
+
+```dotenv
+IPINFO_TOKEN=
+IPINFO_MODE=lite
+IPINFO_SHOW_LOCATION=true
+GEOIP_ENABLED=false
+```
+
+Заполненный токен автоматически включает IPinfo; пустой токен не вызывает API IPinfo. При `GEOIP_ENABLED=false` и пустом токене никакие внешние запросы информации об IP не выполняются. IPinfo Lite предоставляет страну, ASN и название сети, но не город; для города выберите `core` при наличии соответствующего тарифа или `legacy`, если доступен старый API. При `IPINFO_SHOW_LOCATION=false` выводятся только сетевые сведения, хотя IP всё равно передаётся IPinfo. Информация дополняет уведомления и команду `/ip`; приватные и зарезервированные адреса не отправляются. Результаты кэшируются на час, при недоступности API уведомления продолжают отправляться без дополнительных сведений. Если IPinfo настроен, автоматического переключения на ipwho.is при его ошибках нет.
 
 </details>
 
