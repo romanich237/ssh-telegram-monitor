@@ -32,7 +32,7 @@ export async function createUser(config, state, name) {
   if (!config.systemAdmin) throw new Error('Управление пользователями отключено');
   if (!validUsername(name)) throw new Error('Недопустимое имя пользователя');
   if(config.helper){await helperCall(config,'createUser',[name]);state.data.managedUsers.push(name);await state.save();return;}
-  // Пароль не передаётся через Telegram; пользователь создаётся с заблокированным паролем.
+  // Пароль новой учётной записи заблокирован.
   await exec('useradd', ['-m', '-s', '/bin/bash', '--', name], options);
   state.data.managedUsers.push(name);
   if(state.data.settings.users)delete state.data.settings.users[name];
@@ -41,7 +41,7 @@ export async function createUser(config, state, name) {
 export async function deleteUser(config, state, name) {
   if(config.helper){await helperCall(config,'deleteUser',[name]);state.data.managedUsers=state.data.managedUsers.filter(n=>n!==name);await state.save();return;}
   manageable(config, state, name);
-  // Домашний каталог сохраняется; удаление активного пользователя не форсируется.
+  // Не удаляем домашний каталог и не используем --force.
   await exec('userdel', ['--', name], options);
   state.data.managedUsers = state.data.managedUsers.filter(item => item !== name);
   if(state.data.settings.users)delete state.data.settings.users[name];
@@ -87,7 +87,7 @@ export function terminateSession(session) {
   if (!Number.isSafeInteger(pid) || pid <= 1 || !session.processStart || processStart(pid) !== session.processStart) return false;
   try {
     const proc = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').replace(/\0/g, ' ').trim();
-    // Не завершаем слушающий sshd или другой процесс, даже если PID был переиспользован.
+    // Проверка процесса защищает от повторного использования PID.
     if (!/^(?:sshd|sshd-session): /.test(proc) || !proc.startsWith('sshd: ' + session.user + ' ') && !proc.startsWith('sshd: ' + session.user + '@') && !proc.startsWith('sshd-session: ' + session.user + ' ') && !proc.startsWith('sshd-session: ' + session.user + '@')) return false;
     process.kill(pid, 'SIGTERM');
     return true;
@@ -135,7 +135,7 @@ export async function reloadService(config, service) {
   throw new Error('Не найдена активная служба SSH');
 }
 
-// Logind дополняет сессии, которые появились до запуска монитора. Их нельзя завершать через бот.
+// Сессии logind доступны только для просмотра.
 export async function recoverSessions(state,boot) {
   let stdout;try{({stdout}=await exec('loginctl',['list-sessions','--no-legend','--no-pager'],options));}catch{return;}
   const rows=stdout.trim().split('\n').filter(Boolean).slice(0,200);

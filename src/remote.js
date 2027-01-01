@@ -43,7 +43,7 @@ export function startHub(config,state) {
       if(++rate.count>180)return end(429);
       const d=state.data;
       if(typeof data.server!=='string'||data.server.length>150||/[\r\n]/.test(data.server))return end(400);
-      // Хаб принимает только события и метрики, не удалённые команды и не кнопки.
+      // Хаб не исполняет удалённые команды.
       if(data.type==='heartbeat') {
         if(!data.status||typeof data.status!=='object')return end(400);
         Object.defineProperty(d.remote,data.agent,{value:{name:data.server,lastSeen:now,status:JSON.stringify(data.status).slice(0,2000)},enumerable:true,writable:true,configurable:true});
@@ -88,7 +88,7 @@ export function agentStatus(config,state) {
   return {uptime:r.uptime,load:r.load,memory:r.memory,freeMemory:r.freeMemory,disk:r.disk,sessions:Object.keys(state.data.sessions).length,queue:state.data.outbox.length,stats:state.data.stats};
 }
 
-// Отправка событий авторизации не зависит от группировки Telegram-уведомлений.
+// Синхронизация авторизаций отдельно от уведомлений.
 export async function syncAuth(config,state) {
   const rows=state.data.history.filter(e=>e.syncPending&&!e.geoPending).slice(0,30);
   if(!rows.length)return;

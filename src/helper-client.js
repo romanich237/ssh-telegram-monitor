@@ -1,6 +1,6 @@
 import net from 'node:net';
 
-// IPC с узким набором операций. Нет передачи shell-команд или путей к исполняемым файлам.
+// IPC без shell-команд и произвольных путей.
 export function helperCall(config,operation,args=[]) {
   return new Promise((resolve,reject)=>{
     const client=net.createConnection(config.helperSocket);

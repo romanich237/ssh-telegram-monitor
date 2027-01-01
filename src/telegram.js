@@ -46,7 +46,7 @@ export class Telegram {
         if(Date.now()>item.deadline){item.reject(new Error('Срок отправки истёк'));continue;}
         try { item.resolve(await this.requestOnce(item.method,item.body)); }
         catch(error) {item.reject(error);}
-        // Учитываем общий лимит и ограничиваем скорость сообщений в один чат.
+        // Интервал между запросами Telegram.
         this.nextSend=Date.now()+(item.method==='sendMessage'||item.method==='sendDocument'?1100:80);
       }
     } finally { this.running=false; if(this.queue.length) this.pump(); }

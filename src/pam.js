@@ -1,4 +1,4 @@
-// PAM вызывает этот файл только при включённой администратором интеграции.
+// Обработчик PAM.
 import net from 'node:net';
 import { isIP } from 'node:net';
 

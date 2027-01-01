@@ -11,7 +11,7 @@ export function prepareStateDir(dir) {
   }
 }
 
-// SQLite сохраняет записи транзакционно; PostgreSQL использует тот же формат строк.
+// Общий формат записей SQLite и PostgreSQL.
 function sqliteStorage(dir) {
   const file=path.join(dir,'state.sqlite');
   if(fs.existsSync(file)&&!fs.lstatSync(file).isFile())throw new Error('Недопустимый файл SQLite');
@@ -43,7 +43,7 @@ async function createRemoteState(dir,config,onFatal) {
   const storage=await openPostgres(config,onFatal);
   try {
     const rows=await storage.read();
-    // Импортируем локальную SQLite только в совершенно пустое пространство БД.
+    // Импорт SQLite только в пустую БД.
     const source=rows.length?rows:readLocalRows(dir);
     const state=buildState(dir,storage,source,rows.length===0);
     await state.save();return state;
@@ -104,7 +104,7 @@ function buildState(dir,storage,rows,importing=false) {
       if(snapshot.upserts.length||snapshot.deletes.length)storage.write(snapshot.upserts,snapshot.deletes);
       dirtySeen.clear();commit(snapshot);return;
     }
-    // Для облака все транзакции выполняются последовательно. Ждём COMMIT до продвижения курсора.
+    // Курсор продвигается только после COMMIT.
     const result=queue.then(async()=>{
       if(failure)throw failure;
       const snapshot=collect();

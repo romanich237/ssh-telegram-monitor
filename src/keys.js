@@ -1,4 +1,4 @@
-// Этот вспомогательный процесс запускается с UID/GID владельца ключей, а не от root.
+// Запуск с UID/GID владельца ключей.
 import fs from 'node:fs';
 import path from 'node:path';
 import { constants as C } from 'node:fs';

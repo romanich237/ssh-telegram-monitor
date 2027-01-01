@@ -78,7 +78,7 @@ export function createControl(config, state, telegram, stop, health={}) {
     if (operation === 'ban') {
       const seconds = await fail2ban(config, 'bantime').catch(() => config.blockSeconds);
       const until=seconds===-1?Number.MAX_SAFE_INTEGER:Date.now()+(Number.isFinite(seconds)?seconds:config.blockSeconds)*1000;
-      // Не сокращаем блокировки, созданные Fail2Ban независимо от монитора.
+      // Не сокращаем существующие блокировки Fail2Ban.
       d.blocks[ip]={since:Date.now(),until,...(duration&&changed===1&&Date.now()+duration*1000<until?{unbanAt:Date.now()+duration*1000}:{})};
       if (config.disconnectOnBlock) for (const session of Object.values(d.sessions)) if (session.ip === ip) await disconnect(session).catch(()=>false);
     } else delete d.blocks[ip];
@@ -254,7 +254,7 @@ export function createControl(config, state, telegram, stop, health={}) {
           if(stopping())break;
           if(item.update_id<d.updateId)continue;
           d.updateId=item.update_id+1;await state.save();
-          // Не задерживаем подтверждения SSH из-за медленных системных операций.
+          // Подтверждения SSH обходят очередь команд.
           const urgent=/^(approve|deny):/.test(item.callback_query?.data||'')&&String(item.callback_query?.from?.id)===config.owner;
           if(urgent){processUpdate(item).catch(()=>{});continue;}
           if(queued>=100){state.audit('telegram-queue','overflow');await state.save();continue;}

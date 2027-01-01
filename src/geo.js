@@ -27,7 +27,7 @@ function put(key,value,ttl) {
   cache.set(key,{value,expires:Date.now()+ttl});
 }
 
-// Пустой токен никогда не инициирует запросы IPinfo. Старый ipwho.is остаётся явным opt-in.
+// IPinfo работает только с токеном; ipwho.is включается отдельно.
 async function lookup(raw,config={},request=fetch) {
   const token=String(config.ipinfoToken||'').trim();
   const provider=token?'ipinfo':config.geoIP?'ipwho':'';
@@ -43,7 +43,7 @@ async function lookup(raw,config={},request=fetch) {
   if(pending.has(key))return pending.get(key);
   const task=(async()=>{
     try {
-      // Не логируем URI с токеном и не следуем перенаправлениям.
+      // URI содержит токен и не должен попадать в лог.
       const url=provider==='ipinfo'?new URL(mode==='legacy'?'https://ipinfo.io/'+encodeURIComponent(ip)+'/json':'https://api.ipinfo.io/'+(mode==='core'?'lookup':'lite')+'/'+encodeURIComponent(ip)):new URL('https://ipwho.is/'+encodeURIComponent(ip));
       if(provider==='ipinfo')url.searchParams.set('token',token);
       const response=await request(url.href,{signal:AbortSignal.timeout(3000),redirect:'error',headers:{Accept:'application/json'}});

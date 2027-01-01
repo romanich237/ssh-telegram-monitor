@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 
-// Приводим IPv4 и IPv6 к единому представлению для правил и счётчиков.
+// Нормализация IPv4/IPv6.
 export function ipValue(raw) {
   const ip=String(raw).toLowerCase();
   const version=isIP(ip);

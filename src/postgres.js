@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 
-// TLS обязателен для внешней БД; локальный явно выбранный сервер допускает loopback без TLS.
+// Без TLS разрешён только локальный loopback.
 export function postgresOptions(config) {
   let url;
   try {url=new URL(config.databaseUrl);}catch{throw new Error('DATABASE_URL должен быть PostgreSQL URI');}
@@ -15,7 +15,7 @@ export function postgresOptions(config) {
     if(url.searchParams.get('channel_binding')==='require')throw new Error('channel_binding требует TLS');
     if(config.databaseSSLCA)throw new Error('Для DATABASE_LOCAL не требуется DATABASE_SSL_CA');
   } else if(mode&&!['require','verify-ca','verify-full'].includes(mode))throw new Error('Для PostgreSQL требуется защищённое TLS-подключение');
-  // Не передаём URI напрямую драйверу: параметры sslmode URI могут заменить объект ssl.
+  // sslmode в URI может переопределить объект ssl.
   const allowed=new Set(['sslmode','channel_binding','application_name','connect_timeout','pgbouncer']);
   for(const key of url.searchParams.keys())if(!allowed.has(key))throw new Error('Неподдерживаемый параметр DATABASE_URL: '+key);
   if(url.searchParams.get('pgbouncer')==='true')throw new Error('Используйте прямое соединение или session pooler, а не transaction pooler');
@@ -45,7 +45,7 @@ export async function openPostgres(config, onFatal=()=>{}, clientFactory) {
     }
     client.on?.('error',fail);
     await client.connect();
-    // Отдельная сессия и advisory lock не позволяют двум процессам писать один namespace.
+    // Advisory lock: один процесс на namespace.
     const lock=createHash('sha256').update('ssh-telegram-monitor:'+config.databaseInstance).digest().readBigInt64BE().toString();
     const result=await client.query('SELECT pg_try_advisory_lock($1::bigint) AS locked',[lock]);
     if(!result.rows[0]?.locked)throw new Error('DATABASE_INSTANCE уже используется другим монитором');
@@ -55,7 +55,7 @@ export async function openPostgres(config, onFatal=()=>{}, clientFactory) {
       if(failed||closed)throw new Error('Подключение PostgreSQL закрыто');
       try {
         await client.query('BEGIN');
-        // Записи передаём параметрами, группами; не вставляем значения в SQL-строку.
+        // Пакетная запись через параметры SQL.
         for(let i=0;i<upserts.length;i+=1000)await client.query(
           'INSERT INTO '+table+' (instance,section,id,value) SELECT $1,r.section,r.id,r.value FROM jsonb_to_recordset($2::jsonb) AS r(section text,id text,value text) ON CONFLICT(instance,section,id) DO UPDATE SET value=excluded.value',
           [config.databaseInstance,JSON.stringify(upserts.slice(i,i+1000))]

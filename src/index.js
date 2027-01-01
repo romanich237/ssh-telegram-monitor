@@ -42,17 +42,17 @@ export async function handleEntry(config, state, entry) {
       text = '🟢 Успешная SSH-авторизация' + base + '\nIP: ' + ip + '\nМетод: ' + method;
     } else if (type === 'failure') {
       const now = Date.now();
-      // Учитываем только актуальные попытки, даже если journalctl воспроизводит старые записи.
+      // Старые записи журнала не влияют на автоблокировку.
       let count = 1;
       if (time >= now - config.attemptWindow) {
         const previous = d.attempts[ip];
         const attempts=(previous?.times||[]).filter(ts=>ts>=time-config.attemptWindow && ts<=time);
-        // PAM и sshd иногда записывают одну попытку двумя сообщениями.
+        // Одна попытка может появиться в журнале PAM и sshd.
         if(previous && previous.pid===pid && previous.user===user && previous.method!==method && (previous.method==='PAM'||method==='PAM') && Math.abs(time-previous.last)<2000) { count=Math.max(1,attempts.length); suppress=true;duplicate=true; }
         else {attempts.push(time);count=attempts.length;}
         d.attempts[ip] = { times:attempts.slice(-1000), last:time,count,pid,user,method };
       }
-      // Группируем только сообщения; учёт и блокировки остаются по каждому событию.
+      // Группировка касается только уведомлений.
       if(config.failureSummarySeconds>0 && !suppress) {
         const incident=d.incidents[ip];
         if(incident && now-incident.since<config.failureSummarySeconds*1000) {
@@ -123,7 +123,7 @@ export async function deliverOne(config, state, telegram) {
       catch(err){failure=err;}
     }
     if(failure) {
-      // Ошибочная запись не блокирует все последующие. 401/403 оставляем для повторов после восстановления доступа.
+      // 400 — dead letter, 401/403 — отложенный повтор.
       if(failure.code===400) {
         state.data.deadLetters.push({...item,failedAt:Date.now(),error:failure.message});
         state.data.deadLetters=state.data.deadLetters.slice(-500);
@@ -191,7 +191,7 @@ async function main() {
   try {
     if(config.mode!=='agent')control.startPam();
     if(config.mode==='hub') {hub=startHub(config,state);hub.on('error',error=>{console.error('Hub:',error.message);finish(1);});}
-    // Telegram не является условием запуска чтения journald.
+    // Чтение journald не зависит от Telegram.
     async function connectTelegram() {
       if(!telegram)return;
       while(!stop) {

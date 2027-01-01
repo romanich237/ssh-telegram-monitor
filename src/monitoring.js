@@ -56,7 +56,7 @@ export function dailyReport(config,state,now=new Date()) {
 }
 
 
-// Снимок локальных учётных записей без чтения /etc/shadow и без передачи содержимого sudoers.
+// Снимок passwd, group и хешей sudoers; без shadow.
 export function accountSnapshot(passwd,group,sudo={}) {
   const groups=group.trim().split('\n').map(line=>line.split(':')).filter(x=>x.length===4);
   return {users:Object.fromEntries(passwd.trim().split('\n').map(line=>line.split(':')).filter(x=>x.length===7).map(([name,,uid,gid,,,shell])=>[

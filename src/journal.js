@@ -15,7 +15,7 @@ export function parseEvent(entry, config = {}) {
   const identity=entry.SYSLOG_IDENTIFIER ?? entry._COMM;
   const message=entry.MESSAGE;
   const common = { time: Number(entry.__REALTIME_TIMESTAMP) / 1000 || Date.now(), pid: String(entry._PID || ''), boot: String(entry._BOOT_ID || ''), cursor: entry.__CURSOR };
-  // Не передаём аргументы sudo: они могут содержать пароли, токены и другие данные.
+  // Аргументы sudo могут содержать секреты.
   if(config.watchSudo && identity==='sudo' && /\/sudo$/.test(entry._EXE||'') && typeof message==='string') {
     const m=message.match(/^\s*(\S+)\s*:\s*.*?USER=(\S+)\s*;\s*COMMAND=/);
     if(m) return {...common,type:'sudo',user:m[1],target:m[2]};
@@ -25,7 +25,7 @@ export function parseEvent(entry, config = {}) {
     if(m&&isIP(m[2])) return {...common,type:'sftp',user:m[1],ip:normalizeIP(m[2])};
   }
   if (typeof entry.MESSAGE !== 'string' || !['sshd', 'sshd-session'].includes(entry.SYSLOG_IDENTIFIER ?? entry._COMM)) return null;
-  // SYSLOG_IDENTIFIER задаётся отправителем; не доверяем имитации sshd обычным logger.
+  // SYSLOG_IDENTIFIER можно подделать; проверяем UID и EXE.
   if (String(entry._UID) !== '0' && !/^\/(?:usr\/)?(?:sbin\/sshd|lib(?:exec)?\/openssh\/sshd(?:-session)?|libexec\/sshd(?:-session)?)$/.test(entry._EXE || '')) return null;
   let match = message.match(login);
   if (match && isIP(match[4])) {
@@ -53,7 +53,7 @@ export async function followJournal(state, onEntry, stopping, registerChild, con
   const baseArgs=['--no-pager','-t','sshd','-t','sshd-session','-o','json'];
   if(config.watchSudo)baseArgs.push('-t','sudo');
   if(config.watchSftp)baseArgs.push('-t','sftp-server','-t','internal-sftp');
-  // При первом запуске обрабатываем только новые записи; при перезапуске — с сохранённого курсора.
+  // Первый запуск — с конца журнала, повторный — с курсора.
   if (!state.data.cursor && !state.data.since) {
     let stdout='';try{({stdout}=await exec('journalctl',[...baseArgs,'-n','1'],{timeout:10000}));}catch(error){console.warn('Журнал временно недоступен:',error.code||error.message);}
     const row = stdout.trim().split('\n').at(-1);

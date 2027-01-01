@@ -1,4 +1,4 @@
-// Отдельная локальная служба с root-правами. Протокол содержит только разрешённые операции.
+// Root-служба с фиксированным списком операций.
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
