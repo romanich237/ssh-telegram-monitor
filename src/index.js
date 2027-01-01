@@ -2,10 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.js';
-import { createState } from './state.js';
+import { createState, prepareStateDir } from './state.js';
 import { followJournal, parseEvent, processStart } from './journal.js';
 import { Telegram, sleep } from './telegram.js';
 import { createControl } from './control.js';
+import { VERSION } from './version.js';
+import { matchesIP } from './ip.js';
+import { flushIncidents,watchSecurity,dailyReport } from './monitoring.js';
+import { startHub,publish,agentStatus } from './remote.js';
+import { recoverSessions } from './system.js';
+import { geoInfo } from './geo.js';
 
 const formatTime = time => new Date(time).toLocaleString('ru-RU', { timeZoneName: 'short' });
 const shortDuration = ms => {
@@ -16,15 +22,19 @@ const shortDuration = ms => {
 export function handleEntry(config, state, entry) {
   const d = state.data;
   if (!entry.__CURSOR || entry.__CURSOR === d.cursor) return null;
-  const event = parseEvent(entry);
+  if(Object.hasOwn(d.seen,entry.__CURSOR)) {
+    if(!d.cursor || Number(entry.__REALTIME_TIMESTAMP)/1000>d.since){d.cursor=entry.__CURSOR;d.since=Math.max(d.since||0,Number(entry.__REALTIME_TIMESTAMP)/1000||0);state.save();}
+    return null;
+  }
+  const event = parseEvent(entry,config);
   let autoBan = null;
   if (event) {
     const { user, ip, time, type, pid, port, boot, method } = event;
     const sessionId = Object.keys(d.sessions).find(key => {
       const session = d.sessions[key];
-      return session.boot === boot && session.user === user && (session.pid === pid || ip && port && session.ip === ip && session.port === port);
+      return session.boot === boot && session.user === user && (pid && session.pid === pid || ip && port && session.ip === ip && session.port === port);
     });
-    let text, buttons;
+    let text, buttons, suppress=false;
     const base = '\nСервер: ' + config.server + '\nПользователь: ' + user;
     if (type === 'success') {
       if (!sessionId) d.sessions[crypto.randomUUID()] = { user, ip, time, pid, port, boot, processStart: processStart(pid) };
@@ -35,64 +45,89 @@ export function handleEntry(config, state, entry) {
       let count = 1;
       if (time >= now - config.attemptWindow) {
         const previous = d.attempts[ip];
-        count = previous && time - previous.first < config.attemptWindow ? previous.count + 1 : 1;
-        d.attempts[ip] = { first: count === 1 ? time : previous.first, last: time, count };
+        const attempts=(previous?.times||[]).filter(ts=>ts>=time-config.attemptWindow && ts<=time);
+        // PAM и sshd иногда записывают одну попытку двумя сообщениями.
+        if(previous && previous.pid===pid && previous.user===user && previous.method!==method && (previous.method==='PAM'||method==='PAM') && Math.abs(time-previous.last)<2000) { count=Math.max(1,attempts.length); suppress=true; }
+        else {attempts.push(time);count=attempts.length;}
+        d.attempts[ip] = { times:attempts.slice(-1000), last:time,count,pid,user,method };
       }
+      // Группируем только сообщения; учёт и блокировки остаются по каждому событию.
+      if(config.failureSummarySeconds>0 && !suppress) {
+        const incident=d.incidents[ip];
+        if(incident && now-incident.since<config.failureSummarySeconds*1000) {
+          incident.count++; if(!incident.users.includes(user)&&incident.users.length<10)incident.users.push(user); suppress=true;
+        } else {
+          if(incident)flushIncidents(config,state,now);
+          d.incidents[ip]={ip,since:now,count:1,users:[user]};
+        }
+      }
+      if(Object.keys(d.attempts).length>10000){const first=Object.keys(d.attempts)[0];delete d.attempts[first];}
+      if(Object.keys(d.incidents).length>10000){const first=Object.keys(d.incidents)[0];delete d.incidents[first];}
       const limit = d.settings.maxAttempts ?? config.maxAttempts;
       text = '🔴 Неудачная SSH-авторизация' + base + '\nIP: ' + ip + '\nМетод: ' + method + '\nПопыток за интервал: ' + count;
       if (config.autoBlock && d.settings.autoBlock !== false && d.settings.users?.[user]?.fail2ban !== false
-        && count >= limit && time >= now - config.attemptWindow && !config.whitelist.includes(ip) && !(d.blocks[ip]?.until > now)) autoBan = ip;
+        && (count >= limit || matchesIP(ip,[...config.blacklist,...(d.settings.blacklist||[])])) && time >= now - config.attemptWindow && !matchesIP(ip,[...config.whitelist,...(d.settings.whitelist||[])]) && !(d.blocks[ip]?.until > now)) autoBan = ip;
     } else if (type === 'session' && sessionId) {
       const session = d.sessions[sessionId];
       event.ip = session.ip;
       text = '🔵 SSH-сессия завершена' + base + '\nIP: ' + session.ip + '\nПродолжительность: ' + shortDuration(time - session.time);
       delete d.sessions[sessionId];
     }
+    else if(type==='sudo') text='⚙️ Использован sudo'+base+'\nЦелевой пользователь: '+event.target;
+    else if(type==='sftp') text='📁 Открыта SFTP-сессия'+base+'\nIP: '+ip;
     if (text) {
       d.stats[type]++;
       d.history.push(event);
-      if (d.history.length > 500) d.history.shift();
-      if (config.blocking && (type === 'success' || type === 'failure') && !config.whitelist.includes(ip)) {
+      if (d.history.length > 10000) d.history.shift();
+      if (config.blocking && (type === 'success' || type === 'failure') && !matchesIP(ip,[...config.whitelist,...(d.settings.whitelist||[])])) {
         buttons = { inline_keyboard: [[{ text: '🚫 Заблокировать IP', callback_data: 'block:' + ip }]] };
       }
-      state.enqueue(type, text + '\nВремя: ' + formatTime(time), buttons, event.ip);
+      if(!suppress) state.enqueue(type, text + '\nВремя: ' + formatTime(time), buttons, event.ip);
     }
   }
+  state.remember(entry.__CURSOR,Number(entry.__REALTIME_TIMESTAMP)/1000||Date.now());
+  if(autoBan&&!d.pendingBans[autoBan])d.pendingBans[autoBan]={time:Date.now(),user:event?.user,attempts:0};
   d.cursor = entry.__CURSOR;
   d.since = Number(entry.__REALTIME_TIMESTAMP) / 1000 || Date.now();
   state.save();
   return autoBan;
 }
 
-const cache = new Map();
-async function geoInfo(ip) {
-  if (cache.has(ip)) return cache.get(ip);
-  if (!ip || /^(10\.|127\.|0\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|::1$|::ffff:|f[cd]|fe[89ab])/i.test(ip)) return '';
-  try {
-    const result = await fetch('https://ipwho.is/' + encodeURIComponent(ip), { signal: AbortSignal.timeout(3000) }).then(res => res.json());
-    const location = result.success ? [result.country, result.city, result.connection?.isp].filter(Boolean).join(', ').slice(0, 250) : '';
-    if (cache.size >= 1000) cache.delete(cache.keys().next().value);
-    cache.set(ip, location);
-    return location;
-  } catch { return ''; }
-}
 export async function deliverOne(config, state, telegram) {
-  const item = state.data.outbox[0];
+  const item = state.data.outbox.filter(x=>!(x.nextAttemptAt>Date.now())).sort((a,b)=>(b.priority??(['success','2fa','security','general'].includes(b.kind)?1:0))-(a.priority??(['success','2fa','security','general'].includes(a.kind)?1:0)))[0];
   if (!item) return false;
+  if(config.mode==='agent') {
+    try{await publish(config,{type:'event',id:item.id,kind:item.kind,text:item.text.slice(0,4000),ip:item.ip});}
+    catch(error){if(error.code===400){state.data.deadLetters.push({...item,failedAt:Date.now(),error:error.message});}
+      else if([401,403].includes(error.code)){item.nextAttemptAt=Date.now()+60000;state.save();return true;}else throw error;}
+    state.data.outbox=state.data.outbox.filter(x=>x.id!==item.id);state.save();return true;
+  }
+  if(state.data.settings.notifications?.[item.kind]===false && !['2fa','security'].includes(item.kind)){state.data.outbox=state.data.outbox.filter(x=>x.id!==item.id);state.save();return true;}
   const target = config.group || config.owner;
   const topics = state.data.topics.group === config.group ? state.data.topics : {};
-  const topic = config.topics[item.kind] || topics[item.kind];
+  const topic = config.topics[item.kind] || topics[item.kind] || (['sudo','sftp','security'].includes(item.kind)?config.topics.general||topics.general:null);
   const info = config.geoIP ? await geoInfo(item.ip) : '';
   const text = item.text + (info ? '\nГеолокация: ' + info : '');
   const extra = {};
   if (config.group && topic) extra.message_thread_id = topic;
   if (!config.group && item.buttons) extra.reply_markup = item.buttons;
   try {
-    await telegram.send(target, text, extra);
+    await telegram.send(target, text, extra,item.priority?2:0,1);
   } catch (error) {
-    if (!config.group || ![400, 403].includes(error.code)) throw error;
-    // Если группу или тему удалили, пробуем доставить уведомление владельцу.
-    await telegram.send(config.owner, text, item.buttons ? { reply_markup: item.buttons } : {});
+    let failure=error;
+    if(config.group && [400,403].includes(error.code)) {
+      try {await telegram.send(config.owner,text,item.buttons?{reply_markup:item.buttons}:{},item.priority?2:0,1);failure=null;}
+      catch(err){failure=err;}
+    }
+    if(failure) {
+      // Ошибочная запись не блокирует все последующие. 401/403 оставляем для повторов после восстановления доступа.
+      if(failure.code===400) {
+        state.data.deadLetters.push({...item,failedAt:Date.now(),error:failure.message});
+        state.data.deadLetters=state.data.deadLetters.slice(-500);
+      } else if([401,403].includes(failure.code)) {
+        item.attempts=(item.attempts||0)+1;item.nextAttemptAt=Date.now()+Math.min(3600000,60000*2**Math.min(item.attempts-1,6));state.save();return true;
+      } else throw failure;
+    }
   }
   const index = state.data.outbox.findIndex(row => row.id === item.id);
   if (index >= 0) state.data.outbox.splice(index, 1);
@@ -123,47 +158,68 @@ function acquireLock(dir) {
 
 async function main() {
   const config = loadConfig();
-  const state = createState(config.stateDir);
+  prepareStateDir(config.stateDir);
   acquireLock(config.stateDir);
-  const telegram = new Telegram(config.token);
+  const state = createState(config.stateDir);
+  const telegram = config.mode==='agent'?null:new Telegram(config.token);
+  const health={journalRunning:false,telegramReady:false};
+  let hub;
   let stop = false, journalChild, exitTimer;
   const finish = code => {
     if (stop) return;
     stop = true;
     journalChild?.kill();
-    control.closePam();
+    control?.closePam();
+    hub?.close();
     exitTimer = setTimeout(() => process.exit(code), 1000);
   };
-  const control = createControl(config, state, telegram, () => finish(1));
+  const control = createControl(config, state, telegram, () => finish(1),health);
   process.once('SIGINT', () => finish(0));
   process.once('SIGTERM', () => finish(0));
   const bootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim().replaceAll('-', '');
   for (const [id, session] of Object.entries(state.data.sessions)) if (session.boot !== bootId) delete state.data.sessions[id];
   state.save();
+  recoverSessions(state,bootId).catch(()=>{});
 
   try {
-    await telegram.call('getMe');
-    // Один процесс владеет long polling. При старом webhook необходимо отключить его вручную.
-    const webhook = await telegram.call('getWebhookInfo');
-    if (webhook.url) throw new Error('У бота активен webhook. Используйте отдельного бота или отключите webhook.');
-    await telegram.call('setMyCommands', { commands: [
-      { command: 'menu', description: 'Панель управления' }, { command: 'status', description: 'Статус сервера' },
-      { command: 'sessions', description: 'SSH-сессии' }, { command: 'history', description: 'История авторизаций' },
-      { command: 'users', description: 'Пользователи' }, { command: 'blocks', description: 'Блокировки' }, { command: 'security', description: 'Безопасность' }
-    ] }).catch(() => {});
-    control.startPam();
-    console.log('SSH Telegram Monitor 4.0.1 запущен:', config.server);
+    if(config.mode!=='agent')control.startPam();
+    if(config.mode==='hub') {hub=startHub(config,state);hub.on('error',error=>{console.error('Hub:',error.message);finish(1);});}
+    // Telegram не является условием запуска чтения journald.
+    async function connectTelegram() {
+      if(!telegram)return;
+      while(!stop) {
+        try {
+          await telegram.call('getMe',{},1);
+          const webhook=await telegram.call('getWebhookInfo',{},1);
+          if(webhook.url)throw new Error('Активен webhook Telegram');
+          health.telegramReady=true;
+          await telegram.call('setMyCommands',{commands:[
+            ['menu','Панель управления'],['status','Статус сервера'],['sessions','SSH-сессии'],['history','История'],['users','Пользователи'],['blocks','Блокировки'],['security','Безопасность'],['servers','Серверы'],['export','Экспорт истории']
+          ].map(([command,description])=>({command,description}))},1).catch(()=>{});
+          await control.run(()=>stop); return;
+        } catch(error) {health.telegramReady=false;console.error('Telegram недоступен, мониторинг продолжается:',error.message); await sleep(Math.max(10000,(error.retryAfter||0)*1000));}
+      }
+    }
+    console.log('SSH Telegram Monitor '+VERSION+' запущен:',config.server);
+    watchSecurity(config,state);
+    state.save();
     const cleanup = setInterval(() => {
       const now = Date.now();
       for (const [ip, item] of Object.entries(state.data.attempts)) if (now - item.last > config.attemptWindow) delete state.data.attempts[ip];
+      control.expireBlocks(now).catch(()=>{});
       for (const [ip, item] of Object.entries(state.data.blocks)) if (item.until < now) delete state.data.blocks[ip];
       for (const [id, session] of Object.entries(state.data.sessions)) if (session.processStart && processStart(session.pid) !== session.processStart && now - session.time > 60000) delete state.data.sessions[id];
+      recoverSessions(state,bootId).catch(()=>{});
+      flushIncidents(config,state,now); watchSecurity(config,state); dailyReport(config,state); state.cleanup(config.retentionDays);
       state.save();
+      if(config.mode==='agent') publish(config,{type:'heartbeat',status:agentStatus(config,state)}).catch(()=>{});
     }, 60000);
     cleanup.unref();
+    if(config.mode==='agent') publish(config,{type:'heartbeat',status:agentStatus(config,state)}).catch(()=>{});
     const outbox = async () => {
       while (!stop) {
         try {
+          if(telegram&&!health.telegramReady){await sleep(1000);continue;}
           const sent = await deliverOne(config, state, telegram);
           await sleep(sent ? 1100 : 500);
         } catch (error) {
@@ -172,20 +228,26 @@ async function main() {
         }
       }
     };
-    const inFlight = new Set();
-    const journal = followJournal(state, entry => {
-      const ip = handleEntry(config, state, entry);
-      if (ip) {
-        // Не блокируем чтение журнала при вызове Fail2Ban; повторные события не создают параллельных блокировок.
-        if (inFlight.has(ip)) return;
-        inFlight.add(ip);
-        control.applyBlock(ip, 'ban').then(() => {
-          state.enqueue('failure', '🚫 Автоматически заблокирован IP: ' + ip + '\nСервер: ' + config.server, { inline_keyboard: [[{ text: '🔓 Разблокировать', callback_data: 'unblock:' + ip }]] }, ip);
-          state.save();
-        }).catch(() => console.error('Fail2Ban: не удалось заблокировать IP', ip)).finally(() => inFlight.delete(ip));
+    const inFlight=new Set();
+    async function bans() {
+      while(!stop) {
+        const d=state.data,now=Date.now();
+        for(const [ip,job] of Object.entries(d.pendingBans)) {
+          if(inFlight.size>=3)break;
+          if(inFlight.has(ip)||job.nextAttemptAt>now)continue;
+          if(d.blocks[ip]?.until>now||!config.autoBlock||d.settings.autoBlock===false||d.settings.users?.[job.user]?.fail2ban===false||matchesIP(ip,[...config.whitelist,...(d.settings.whitelist||[])])||now-job.time>config.attemptWindow) {delete d.pendingBans[ip];state.save();continue;}
+          inFlight.add(ip);
+          control.applyBlock(ip,'ban').then(()=>{
+            delete d.pendingBans[ip];
+            state.enqueue('security','🚫 Автоматически заблокирован IP: '+ip+'\nСервер: '+config.server,{inline_keyboard:[[ {text:'🔓 Разблокировать',callback_data:'unblock:'+ip} ]]},ip);
+            state.save();
+          }).catch(()=>{job.attempts++;job.nextAttemptAt=Date.now()+Math.min(60000,1000*2**Math.min(job.attempts,6));state.save();}).finally(()=>inFlight.delete(ip));
+        }
+        await sleep(500);
       }
-    }, () => stop, child => { journalChild = child; });
-    await Promise.all([journal, control.run(() => stop), outbox()]);
+    }
+    const journal = followJournal(state, entry => handleEntry(config,state,entry), () => stop, child => {journalChild=child;},config,health);
+    await Promise.all([journal, connectTelegram(), outbox(),bans()]);
   } catch (error) {
     console.error('Ошибка мониторинга:', error.message);
     finish(1);

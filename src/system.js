@@ -5,6 +5,9 @@ import { promisify } from 'node:util';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { processStart } from './journal.js';
+import { matchesIP,normalizeIP } from './ip.js';
+import { VERSION } from './version.js';
+import { helperCall } from './helper-client.js';
 
 const exec = promisify(execFile);
 const helper = fileURLToPath(new URL('./keys.js', import.meta.url));
@@ -28,19 +31,24 @@ export function manageable(config, state, name) {
 export async function createUser(config, state, name) {
   if (!config.systemAdmin) throw new Error('Управление пользователями отключено');
   if (!validUsername(name)) throw new Error('Недопустимое имя пользователя');
+  if(config.helper){await helperCall(config,'createUser',[name]);state.data.managedUsers.push(name);state.save();return;}
   // Пароль не передаётся через Telegram; пользователь создаётся с заблокированным паролем.
   await exec('useradd', ['-m', '-s', '/bin/bash', '--', name], options);
   state.data.managedUsers.push(name);
+  if(state.data.settings.users)delete state.data.settings.users[name];
   state.save();
 }
 export async function deleteUser(config, state, name) {
+  if(config.helper){await helperCall(config,'deleteUser',[name]);state.data.managedUsers=state.data.managedUsers.filter(n=>n!==name);state.save();return;}
   manageable(config, state, name);
   // Домашний каталог сохраняется; удаление активного пользователя не форсируется.
   await exec('userdel', ['--', name], options);
   state.data.managedUsers = state.data.managedUsers.filter(item => item !== name);
+  if(state.data.settings.users)delete state.data.settings.users[name];
   state.save();
 }
 export async function lockPassword(config, state, name) {
+  if(config.helper)return helperCall(config,'lockPassword',[name]);
   manageable(config, state, name);
   await exec('passwd', ['-l', '--', name], options);
 }
@@ -54,6 +62,7 @@ export function validateKey(key) {
   return key.trim();
 }
 export async function keys(config, state, name, action, value = '') {
+  if(config.helper)return helperCall(config,'keys',[name,action,value]);
   const user = manageable(config, state, name);
   if (action === 'add') value = validateKey(value);
   const { stdout } = await exec(process.execPath, [helper, user.home, action, value], { ...options, uid: user.uid, gid: user.gid });
@@ -62,15 +71,18 @@ export async function keys(config, state, name, action, value = '') {
 
 export async function fail2ban(config, operation, ip = '') {
   if (!config.blocking) throw new Error('Управление Fail2Ban отключено');
+  if(config.helper)return helperCall(config,'fail2ban',[operation,ip]);
   if (operation === 'bantime') return Number((await exec('fail2ban-client', ['get', config.jail, 'bantime'], options)).stdout.trim());
   if (operation === 'status') return (await exec('fail2ban-client', ['status', config.jail], options)).stdout.trim();
   if (!isIP(ip)) throw new Error('Некорректный IP-адрес');
-  if (operation === 'ban' && config.whitelist.includes(ip)) throw new Error('IP находится в белом списке');
+  if (operation === 'ban' && matchesIP(ip,[...config.whitelist,...(config.dynamicWhitelist||[])])) throw new Error('IP находится в белом списке');
   if (!['ban', 'unban'].includes(operation)) throw new Error('Неизвестная операция');
-  await exec('fail2ban-client', ['set', config.jail, operation === 'ban' ? 'banip' : 'unbanip', ip], options);
+  const {stdout}=await exec('fail2ban-client', ['set', config.jail, operation === 'ban' ? 'banip' : 'unbanip', ip], options);
+  return Number(stdout.trim());
 }
 
 export function terminateSession(session) {
+  if(session.source==='logind')return false;
   const pid = Number(session.pid);
   if (!Number.isSafeInteger(pid) || pid <= 1 || !session.processStart || processStart(pid) !== session.processStart) return false;
   try {
@@ -82,26 +94,31 @@ export function terminateSession(session) {
   } catch { return false; }
 }
 
-export function dashboard(config, state) {
+export function dashboard(config, state,health={}) {
   const d = state.data;
   const total = os.totalmem(), free = os.freemem();
+  let disk='недоступен'; try {const d=fs.statfsSync(config.diskPath);disk=Math.round((1-d.bavail/d.blocks)*100)+'% занято';}catch{}
   return [
     '🖥 ' + config.server,
-    'Версия: 4.0.1',
+    'Версия: '+VERSION,
     'Система: ' + os.platform() + ' ' + os.release(),
     'Аптайм: ' + Math.floor(os.uptime() / 3600) + ' ч.',
     'Нагрузка: ' + os.loadavg().map(n => n.toFixed(2)).join(' / '),
+    'Диск: '+disk,
+    'Журнал: '+(health.journalRunning?'работает':'ожидание')+'; Telegram: '+(health.telegramReady?'подключён':'ожидание'),
     'Память: ' + Math.round((total - free) / 1024 ** 2) + ' / ' + Math.round(total / 1024 ** 2) + ' МБ',
     '✅ Успешные: ' + d.stats.success,
     '❌ Неудачные: ' + d.stats.failure,
     '🚪 Завершённые: ' + d.stats.session,
     'Активные отслеживаемые сессии: ' + Object.keys(d.sessions).length,
-    'Очередь: ' + d.outbox.length + ', переполнение: ' + d.dropped
+    'Очередь: ' + d.outbox.length + ', переполнение: ' + d.dropped + ', ошибки: '+d.deadLetters.length,
+    'Агенты: '+Object.keys(d.remote).length
   ].join('\n');
 }
 
 export async function reloadService(config, service) {
   if (!config.systemAdmin) throw new Error('Управление системой отключено');
+  if(config.helper)return helperCall(config,'reloadService',[service]);
   if (service === 'fail2ban') {
     await exec('fail2ban-client', ['reload'], options);
     return;
@@ -115,4 +132,25 @@ export async function reloadService(config, service) {
     return;
   }
   throw new Error('Не найдена активная служба SSH');
+}
+
+// Logind дополняет сессии, которые появились до запуска монитора. Их нельзя завершать через бот.
+export async function recoverSessions(state,boot) {
+  let stdout;try{({stdout}=await exec('loginctl',['list-sessions','--no-legend','--no-pager'],options));}catch{return;}
+  const rows=stdout.trim().split('\n').filter(Boolean).slice(0,200);
+  const known=new Set();
+  for(const row of rows) {
+    const id=row.trim().split(/\s+/)[0];if(!/^[a-zA-Z0-9_-]+$/.test(id))continue;
+    try {
+      const result=await exec('loginctl',['show-session',id,'-p','Name','-p','Remote','-p','RemoteHost','-p','Service','-p','Leader','-p','TimestampMonotonic'],options);
+      const values=Object.fromEntries(result.stdout.trim().split('\n').map(l=>{const i=l.indexOf('=');return[l.slice(0,i),l.slice(i+1)];}));
+      const ip=normalizeIP(values.RemoteHost);
+      if(values.Remote!=='yes'||values.Service!=='sshd'||!ip||!values.Name)continue;
+      known.add('logind:'+id);
+      if(Object.values(state.data.sessions).some(s=>s.source!=='logind'&&s.user===values.Name&&s.ip===ip))continue;
+      state.data.sessions['logind:'+id]={source:'logind',boot,user:values.Name,ip,pid:values.Leader,time:Date.now()-Math.max(0,os.uptime()*1000-Number(values.TimestampMonotonic||0)/1000)};
+    }catch{}
+  }
+  for(const [id,s] of Object.entries(state.data.sessions))if(s.source==='logind'&&!known.has(id))delete state.data.sessions[id];
+  state.save();
 }

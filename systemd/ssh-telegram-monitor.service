@@ -10,6 +10,7 @@ Group=@RUN_GROUP@
 SupplementaryGroups=systemd-journal
 WorkingDirectory=/opt/ssh-telegram-monitor
 Environment=ENV_FILE=/etc/ssh-telegram-monitor.env
+Environment=USE_PRIVILEGED_HELPER=@HELPER@
 Environment=STATE_DIR=/var/lib/ssh-telegram-monitor
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=@NODE@ /opt/ssh-telegram-monitor/src/index.js

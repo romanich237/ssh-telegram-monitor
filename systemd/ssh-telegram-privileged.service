@@ -1,0 +1,23 @@
+[Unit]
+Description=SSH Telegram Monitor privileged local helper
+After=local-fs.target
+[Service]
+Type=simple
+User=root
+Group=@RUN_GROUP@
+WorkingDirectory=/opt/ssh-telegram-monitor
+Environment=ENV_FILE=/etc/ssh-telegram-monitor.env
+Environment=STATE_DIR=/var/lib/ssh-telegram-privileged
+Environment=HELPER_SOCKET=/run/ssh-telegram-privileged/control.sock
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=@NODE@ /opt/ssh-telegram-monitor/src/privileged.js
+RuntimeDirectory=ssh-telegram-privileged
+RuntimeDirectoryMode=0750
+StateDirectory=ssh-telegram-privileged
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target

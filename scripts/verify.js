@@ -96,3 +96,82 @@ test('валидация опасных имён, ключей и парамет
   assert.throws(() => loadConfig(env), /личным/);
   assert.throws(() => loadConfig({ ...env, TELEGRAM_CHAT_ID: '123', AUTO_BLOCK: 'true' }), /ENABLE_BLOCKING/);
 });
+
+test('SQLite импортирует JSON и сохраняет старый файл', t => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'monitor-migrate-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'state.json'),JSON.stringify({cursor:'old',stats:{success:4},history:[{time:Date.now(),type:'success',user:'root'}]}),{mode:0o600});
+  const state=createState(dir);
+  assert.equal(state.data.stats.success,4);
+  assert.equal(state.data.stats.sftp,0);
+  assert.ok(fs.existsSync(path.join(dir,'state.sqlite')));
+  state.remember('cursor',Date.now());state.save();state.close();
+  const next=createState(dir);assert.equal(next.data.stats.success,4);assert.ok(Object.hasOwn(next.data.seen,'cursor'));assert.ok(fs.existsSync(path.join(dir,'state.json')));next.close();
+});
+test('повторный курсор после другого события не учитывается', t=>{
+  const {config,state}=setup(t);
+  const a=row('Failed password for root from 198.51.100.10 port 5555 ssh2','a');
+  handleEntry(config,state,a);
+  handleEntry(config,state,row('Failed password for root from 198.51.100.10 port 5555 ssh2','b'));
+  handleEntry(config,state,a);
+  assert.equal(state.data.stats.failure,2);assert.equal(state.data.cursor,'b');
+});
+test('приоритет и постоянная ошибка не блокируют очередь', async t=>{
+  const {config,state}=setup(t);
+  state.enqueue('failure','обычное');state.enqueue('success','важное');state.save();
+  const sent=[];
+  await deliverOne(config,state,{send:async (chat,text)=>{sent.push(text);throw Object.assign(new Error('403'),{code:403});}});
+  assert.equal(sent[0],'важное');assert.ok(state.data.outbox.find(e=>e.kind==='success').nextAttemptAt>Date.now());
+  await deliverOne(config,state,{send:async (chat,text)=>sent.push(text)});
+  assert.equal(sent[1],'обычное');
+  state.data.outbox[0].nextAttemptAt=0;
+  await deliverOne(config,state,{send:async()=>{throw Object.assign(new Error('400'),{code:400});}});
+  assert.equal(state.data.deadLetters.length,1);assert.equal(state.data.outbox.length,0);
+});
+test('группировка ошибок хранит статистику и создаёт итог', async t=>{
+  const {flushIncidents}=await import('../src/monitoring.js');
+  const {config,state}=setup(t,{FAILURE_SUMMARY_SECONDS:'30'});
+  for(let i=0;i<4;i++)handleEntry(config,state,row('Failed password for root from 198.51.100.10 port 5555 ssh2'));
+  assert.equal(state.data.stats.failure,4);assert.equal(state.data.outbox.length,1);
+  flushIncidents(config,state,Date.now()+31000);
+  assert.equal(state.data.outbox.length,2);assert.match(state.data.outbox[1].text,/3/);
+});
+test('CIDR и IPv4-mapped IPv6', async()=>{
+  const {matchesIP,normalizeIP,parseRule}=await import('../src/ip.js');
+  assert.equal(normalizeIP('::ffff:192.0.2.1'),'192.0.2.1');
+  assert.equal(normalizeIP('2001:0db8:0:0:0:0:0:1'),'2001:db8::1');
+  assert.ok(matchesIP('192.0.2.44',['192.0.2.0/24']));
+  assert.ok(matchesIP('2001:db8::ff',['2001:db8::/32']));
+  assert.equal(matchesIP('2001:db9::1',['2001:db8::/32']),false);
+  assert.equal(parseRule('192.0.2.1/33'),null);
+});
+test('отдельный учёт sudo и SFTP без передачи команды sudo',()=>{
+  const sudo={...row('root : TTY=pts/0 ; PWD=/root ; USER=root ; COMMAND=/bin/echo SECRET'),SYSLOG_IDENTIFIER:'sudo',_EXE:'/usr/bin/sudo'};
+  const e=parseEvent(sudo,{watchSudo:true});assert.equal(e.type,'sudo');assert.equal(e.target,'root');assert.doesNotMatch(JSON.stringify(e),/SECRET/);
+  const sftp=parseEvent({...row('session opened for local user root from [198.51.100.10]'),SYSLOG_IDENTIFIER:'internal-sftp'},{watchSftp:true});
+  assert.equal(sftp.type,'sftp');
+});
+test('роль наблюдателя не меняет настройки и отвечает в своём чате',async t=>{
+  const {createControl}=await import('../src/control.js');
+  const {config,state}=setup(t,{VIEWER_IDS:'456'});
+  const calls=[];const tg={send:async(...a)=>calls.push(a),call:async()=>({})};
+  const ctl=createControl(config,state,tg,()=>{});
+  const message=text=>({message:{from:{id:456},chat:{id:456,type:'private'},date:Date.now()/1000,text}});
+  await ctl.update(message('/attempts 99'));assert.equal(state.data.settings.maxAttempts,undefined);
+  await ctl.update(message('/history'));assert.equal(calls[0][0],'456');
+});
+test('hub принимает подписанные события, игнорирует дубликаты и отвергает неверную подпись',async t=>{
+  const {startHub,publish}=await import('../src/remote.js');
+  const {once}=await import('node:events');
+  const {config,state}=setup(t);
+  const secret='x'.repeat(48);
+  const hub=startHub({...config,hubHost:'127.0.0.1',hubPort:0,agentSecrets:'agent1:'+secret},state);
+  t.after(()=>hub.close());
+  await once(hub,'listening');
+  const agent={hubUrl:'http://127.0.0.1:'+hub.address().port,agentId:'agent1',agentSecret:secret,server:'Test server'};
+  const event={type:'event',id:crypto.randomUUID(),kind:'success',text:'test'};
+  await publish(agent,event);await publish(agent,event);
+  assert.equal(state.data.outbox.length,1);
+  await assert.rejects(publish({...agent,agentSecret:'y'.repeat(48)},event),/401/);
+  await publish(agent,{type:'heartbeat',status:{sessions:2}});assert.equal(state.data.remote.agent1.name,'Test server');
+});
