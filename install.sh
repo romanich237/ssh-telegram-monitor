@@ -65,10 +65,11 @@ configure_db(){
   auto=$("$node_bin" scripts/setup-env.js get "$file" AUTO_UPDATE_ENABLED);auto=${auto:-false}; [[ $auto != 1 ]] || auto=true; [[ $auto != 0 ]] || auto=false
   read -rp "Автообновление GitHub? [y/n, текущий $auto]: " choice
   case "${choice:-keep}" in y|Y)auto=true;;n|N)auto=false;;keep);;*)return 1;;esac
-  interval=$("$node_bin" scripts/setup-env.js get "$file" AUTO_UPDATE_INTERVAL_HOURS);interval=${interval:-24}
+  interval=$("$node_bin" scripts/setup-env.js get "$file" AUTO_UPDATE_INTERVAL_SECONDS);interval=${interval:-60}
   allow_pam=$("$node_bin" scripts/setup-env.js get "$file" AUTO_UPDATE_ALLOW_PAM);allow_pam=${allow_pam:-false}; [[ $allow_pam != 1 ]] || allow_pam=true; [[ $allow_pam != 0 ]] || allow_pam=false
   if [[ $auto == true ]];then
-    read -rp "Проверять раз в сколько часов [$interval]: " choice;interval=${choice:-$interval}
+    read -rp "Интервал проверки обновлений в секундах [$interval]: " choice;interval=${choice:-$interval}
+    if ! [[ $interval =~ ^[0-9]{1,6}$ ]] || ((10#$interval<60 || 10#$interval>604800));then echo "Укажите от 60 до 604800 секунд (7 дней).";return 1;fi
     if [[ $("$node_bin" scripts/setup-env.js get "$file" 2FA_ENABLED) =~ ^(true|1)$ ]];then
       echo 'Автообновление временно останавливает PAM. Не включайте без резервного доступа.'
       read -rp 'Разрешить при активном PAM? [y/N]: ' choice
@@ -173,9 +174,36 @@ fi
 fresh=false;[[ -f $environment ]]||fresh=true
 if ! $noninteractive && [[ -t 0 ]] && { $setup||$fresh; };then
   if [[ $mode == auto ]] || $setup;then
-  echo 'Режим: 1 — мониторинг, 2 — изолированный помощник (без PAM), 3 — root (с PAM), 4 — PM2'
-  read -rp 'Выберите режим [1]: ' answer
-  case "${answer:-1}" in 1) mode=monitor;; 2) mode=isolated;;3) mode=root;;4) echo 'Запустите без sudo: bash install.sh --pm2 --setup';exit;;*)exit 1;;esac
+  default_mode=1
+  case "$mode" in
+    isolated) default_mode=2 ;;
+    root) default_mode=3 ;;
+    auto)
+      if [[ -f "$units/$service" ]];then
+        if grep -q '^User=root$' "$units/$service";then default_mode=3
+        elif grep -q '^Environment=USE_PRIVILEGED_HELPER=true$' "$units/$service";then default_mode=2;fi
+      fi ;;
+  esac
+  echo
+  echo 'Как будет работать монитор?'
+  echo '  1. Только мониторинг (рекомендуется для начала)'
+  echo '     SSH-уведомления, статистика и состояние сервера. Без управления системой.'
+  echo '  2. Мониторинг и управление сервером'
+  echo '     Пользователи, ключи и Fail2Ban при включении в настройках.'
+  echo '     Бот без root, отдельная служба выполняет системные операции. Без PAM/2FA.'
+  echo '  3. Полный доступ с Telegram 2FA (PAM)'
+  echo '     Служба работает от root; доступны системные операции и подтверждения SSH.'
+  echo '     PAM и 2FA настраиваются отдельно. Нужен резервный доступ к серверу.'
+  echo '  4. Запуск через PM2'
+  echo '     Для тех, кто уже использует PM2; обычный мониторинг без root.'
+  read -rp "Выберите режим [$default_mode]: " answer
+  case "${answer:-$default_mode}" in
+    1) mode=monitor ;;
+    2) mode=isolated ;;
+    3) mode=root ;;
+    4) echo 'Для PM2 выйдите из sudo и выполните: bash install.sh --pm2 --setup';exit ;;
+    *) echo 'Выберите число от 1 до 4.';exit 1 ;;
+  esac
   fi
   if [[ ! -f $environment && ! -f .env ]];then
     read -rsp 'Токен Telegram: ' token;echo

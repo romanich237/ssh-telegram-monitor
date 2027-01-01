@@ -22,14 +22,31 @@ exec 9>"$lock";flock -n 9||{ echo 'Обновление уже выполняе�
 read -r enabled interval allow_pam database < <("$node_bin" scripts/updater-settings.js "$env_file")
 if $automatic && [[ $enabled != true ]];then exit 0;fi
 if ! $pm && $automatic && [[ $allow_pam != true ]] && [[ -f /etc/pam.d/sshd ]] && grep -Eq '^[[:space:]]*[^#[:space:]].*ssh-telegram-monitor' /etc/pam.d/sshd;then echo 'Автообновление пропущено: активен PAM. Требуется явное разрешение AUTO_UPDATE_ALLOW_PAM.';exit 0;fi
+current=$("$node_bin" -p 'require("./package.json").version')
+[[ $current =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]||{ echo 'Некорректная текущая версия';exit 1; }
+checked_file="$current_dir/.update-checked"
+if $automatic && ! $check;then
+  # Проверка SHA без скачивания репозитория.
+  head_line=$(GIT_TERMINAL_PROMPT=0 timeout 30s git ls-remote --exit-code "$repo" refs/heads/master)
+  read -r remote_head remote_ref <<<"$head_line"
+  [[ $remote_head =~ ^[0-9a-f]{40}$ && $remote_ref == refs/heads/master ]]||{ echo 'Не удалось определить версию GitHub';exit 1; }
+  if [[ -f $checked_file ]] && read -r checked_version checked_head < "$checked_file" && [[ $checked_version == "$current" && $checked_head == "$remote_head" ]];then exit 0;fi
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # Не используем токены или пользовательские URL/ветки из конфигурации.
 GIT_TERMINAL_PROMPT=0 git clone --quiet --depth=1 --branch master "$repo" "$work/repo"
-current=$("$node_bin" -p 'require("./package.json").version')
 remote=$(cd "$work/repo";"$node_bin" -p 'require("./package.json").version')
+[[ $remote =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]||{ echo 'Некорректная версия GitHub';exit 1; }
 echo "Текущая версия: $current; GitHub: $remote"
-if ! "$node_bin" --input-type=module -e 'const [a,b]=process.argv.slice(1).map(v=>/^\d+\.\d+\.\d+$/.test(v)?v.split(".").map(Number):null);if(!a||!b)process.exit(2);for(let i=0;i<3;i++){if(b[i]!==a[i])process.exit(b[i]>a[i]?0:1);}process.exit(1);' "$current" "$remote";then echo 'Новой версии нет';exit 0;fi
+if ! "$node_bin" --input-type=module -e 'const [a,b]=process.argv.slice(1).map(v=>v.split(".").map(Number));for(let i=0;i<3;i++){if(b[i]!==a[i])process.exit(b[i]>a[i]?0:1);}process.exit(1);' "$current" "$remote";then
+  if $automatic && ! $check;then
+    checked_head=$(git -C "$work/repo" rev-parse HEAD)
+    [[ $checked_head =~ ^[0-9a-f]{40}$ ]]||exit 1
+    (umask 077; tmp=$(mktemp "$current_dir/.update-checked.XXXXXX.tmp");printf '%s %s\n' "$current" "$checked_head" > "$tmp";mv -f "$tmp" "$checked_file")
+  fi
+  echo 'Новой версии нет';exit 0
+fi
 if $check;then echo 'Доступно обновление';exit 0;fi
 if ! $pm;then
   # Установщик проверяет конфигурацию/тесты, сохраняет состояние и откатывает неудачную установку.

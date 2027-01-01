@@ -7,7 +7,7 @@
 Уведомления о входах, контроль серверов и защита доступа.<br>
 JavaScript · Без Python и Docker
 
-[![Версия](https://img.shields.io/badge/version-4.3.2-2563eb?style=flat-square)](package.json)
+[![Версия](https://img.shields.io/badge/version-4.3.3-2563eb?style=flat-square)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Linux](https://img.shields.io/badge/Linux-Ubuntu%20%2F%20Debian-FCC624?style=flat-square&logo=linux&logoColor=black)](https://www.kernel.org/)
 [![Звёзды](https://img.shields.io/github/stars/romanich237/ssh-telegram-monitor?style=flat-square&logo=github&color=gold)](https://github.com/romanich237/ssh-telegram-monitor/stargazers)
@@ -107,6 +107,7 @@ ALERT_MEMORY_PERCENT=90
 ALERT_DISK_PERCENT=90
 MONITOR_SERVICES=ssh.service
 AUTO_UPDATE_ENABLED=false
+AUTO_UPDATE_INTERVAL_SECONDS=60
 ```
 
 Пустой токен IPinfo отключает интеграцию. Для определения страны необходимо включить отображение локации. История хранится до 30 дней по умолчанию, не более 10 000 событий.
@@ -146,7 +147,7 @@ sudo /opt/ssh-telegram-monitor/update.sh
 bash update.sh --pm2
 ```
 
-Автообновление можно включить в мастере установки. Оно отключено по умолчанию. При использовании нескольких серверов сначала обновите хаб, затем агентов.
+Автообновление можно включить в мастере установки. Оно отключено по умолчанию; после включения проверка выполняется каждые 60 секунд по умолчанию. При использовании нескольких серверов сначала обновите хаб, затем агентов.
 
 [Автообновление, резервные копии, откат и переход с Python-версии](docs/configuration.md#обновление-и-откат)
 

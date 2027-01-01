@@ -197,7 +197,7 @@ test('PostgreSQL транзакции и namespace используют пара
 });
 test('облачная конфигурация и автообновление валидируются',t=>{
   const {config}=setup(t,{DATABASE_TYPE:'postgres',DATABASE_URL:'postgresql://test:pass@example.com/db',DATABASE_INSTANCE:'a1',AUTO_UPDATE_ENABLED:'true',AUTO_UPDATE_INTERVAL_HOURS:'12'});
-  assert.equal(config.databaseType,'postgres');assert.equal(config.autoUpdate,true);assert.equal(config.autoUpdateInterval,12);
+  assert.equal(config.databaseType,'postgres');assert.equal(config.autoUpdate,true);assert.equal(config.autoUpdateIntervalSeconds,43200);
   assert.throws(()=>setup(t,{DATABASE_TYPE:'postgres'}),/DATABASE_URL/);
 });
 
@@ -360,4 +360,24 @@ test('агент синхронизирует все авторизации не
   await syncAuth(agent,agentState);assert.equal(state.data.history.length,3);
   await publish(agent,{type:'event',id:crypto.randomUUID(),kind:'failure',text:'alert',structuredAuth:true});
   assert.equal(state.data.history.length,3);assert.equal(state.data.history[0].agentId,'agent1');
+});
+
+test('интервал автообновления: 60 секунд по умолчанию, старые часы и приоритет секунд',async t=>{
+  const {updateIntervalSeconds}=await import('../src/update-interval.js');
+  const {execFileSync}=await import('node:child_process');
+  const {config,dir}=setup(t);
+  assert.equal(config.autoUpdateIntervalSeconds,60);
+  assert.equal(updateIntervalSeconds(),60);
+  assert.equal(updateIntervalSeconds({AUTO_UPDATE_INTERVAL_HOURS:'24'}),86400);
+  assert.equal(updateIntervalSeconds({AUTO_UPDATE_INTERVAL_HOURS:'24',AUTO_UPDATE_INTERVAL_SECONDS:'60'}),60);
+  assert.throws(()=>updateIntervalSeconds({AUTO_UPDATE_INTERVAL_SECONDS:'59'}),/60/);
+  assert.throws(()=>updateIntervalSeconds({AUTO_UPDATE_INTERVAL_SECONDS:'604801'}),/604800/);
+  const file=path.join(dir,'.env');
+  fs.writeFileSync(file,'AUTO_UPDATE_INTERVAL_HOURS=2\n');
+  const cmd=(script,args,env=process.env)=>execFileSync(process.execPath,[script,...args],{env,encoding:'utf8'}).trim();
+  assert.equal(cmd('scripts/updater-settings.js',[file]).split(' ')[1],'7200');
+  assert.equal(cmd('scripts/setup-env.js',['get',file,'AUTO_UPDATE_INTERVAL_SECONDS']),'7200');
+  cmd('scripts/setup-env.js',['configure',file],{...process.env,SETUP_AUTO_INTERVAL:'60'});
+  assert.equal(cmd('scripts/updater-settings.js',[file]).split(' ')[1],'60');
+  assert.doesNotMatch(fs.readFileSync(file,'utf8'),/AUTO_UPDATE_INTERVAL_HOURS=/);
 });

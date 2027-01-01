@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { parseRule } from './ip.js';
 import { parseEnv } from 'node:util';
+import { updateIntervalSeconds } from './update-interval.js';
 
 export function loadConfig(env = process.env) {
   const file = env.ENV_FILE || '.env';
@@ -46,7 +47,7 @@ export function loadConfig(env = process.env) {
     databaseInstance:read('DATABASE_INSTANCE')||os.hostname(),
     databaseSSLCA:read('DATABASE_SSL_CA'),
     autoUpdate:flag('AUTO_UPDATE_ENABLED'),
-    autoUpdateInterval:number('AUTO_UPDATE_INTERVAL_HOURS',24,1,168),
+    autoUpdateIntervalSeconds:updateIntervalSeconds(values),
     helper:flag('USE_PRIVILEGED_HELPER'), helperSocket:read('HELPER_SOCKET','/run/ssh-telegram-privileged/control.sock'),
     adminIds: list('ADMIN_IDS').map(id=>{if(!/^[1-9]\d{0,15}$/.test(id))throw new Error('Некорректный ADMIN_IDS');return id;}),
     viewerIds: list('VIEWER_IDS').map(id=>{if(!/^[1-9]\d{0,15}$/.test(id))throw new Error('Некорректный VIEWER_IDS');return id;}),
