@@ -8,7 +8,7 @@ import { createUser,deleteUser,lockPassword,keys,fail2ban,reloadService,terminat
 
 if(process.getuid()!==0)throw new Error('Привилегированная служба должна работать от root');
 const config=loadConfig({...process.env,USE_PRIVILEGED_HELPER:'false'});
-const state=createState(config.stateDir);
+const state=createState(config.stateDir,{databaseType:'sqlite'});
 const socket=config.helperSocket;
 if(!path.isAbsolute(socket))throw new Error('Некорректный путь сокета');
 const dir=fs.lstatSync(path.dirname(socket));
@@ -42,8 +42,8 @@ const server=net.createServer(client=>{
         if(!Object.hasOwn(ops,operation)||!Array.isArray(req.args)||req.args.length>3)throw new Error('Недопустимая операция');
         if(operation==='terminateSession'&&(!req.args[0]||typeof req.args[0]!=='object'))throw new Error('Некорректная сессия');
         if(operation!=='terminateSession'&&req.args.some(x=>typeof x!=='string'))throw new Error('Некорректные параметры');
-        const result=await ops[operation](req.args);state.audit(operation,'success');state.save();client.end(JSON.stringify({ok:true,result})+'\n');
-      }catch{state.audit(operation||'unknown','error');state.save();client.end(JSON.stringify({ok:false,error:'Привилегированная операция не выполнена'})+'\n');}
+        const result=await ops[operation](req.args);state.audit(operation,'success');await state.save();client.end(JSON.stringify({ok:true,result})+'\n');
+      }catch{state.audit(operation||'unknown','error');await state.save();client.end(JSON.stringify({ok:false,error:'Привилегированная операция не выполнена'})+'\n');}
     }).catch(()=>client.destroy());
   });
 });

@@ -31,21 +31,21 @@ export function manageable(config, state, name) {
 export async function createUser(config, state, name) {
   if (!config.systemAdmin) throw new Error('Управление пользователями отключено');
   if (!validUsername(name)) throw new Error('Недопустимое имя пользователя');
-  if(config.helper){await helperCall(config,'createUser',[name]);state.data.managedUsers.push(name);state.save();return;}
+  if(config.helper){await helperCall(config,'createUser',[name]);state.data.managedUsers.push(name);await state.save();return;}
   // Пароль не передаётся через Telegram; пользователь создаётся с заблокированным паролем.
   await exec('useradd', ['-m', '-s', '/bin/bash', '--', name], options);
   state.data.managedUsers.push(name);
   if(state.data.settings.users)delete state.data.settings.users[name];
-  state.save();
+  await state.save();
 }
 export async function deleteUser(config, state, name) {
-  if(config.helper){await helperCall(config,'deleteUser',[name]);state.data.managedUsers=state.data.managedUsers.filter(n=>n!==name);state.save();return;}
+  if(config.helper){await helperCall(config,'deleteUser',[name]);state.data.managedUsers=state.data.managedUsers.filter(n=>n!==name);await state.save();return;}
   manageable(config, state, name);
   // Домашний каталог сохраняется; удаление активного пользователя не форсируется.
   await exec('userdel', ['--', name], options);
   state.data.managedUsers = state.data.managedUsers.filter(item => item !== name);
   if(state.data.settings.users)delete state.data.settings.users[name];
-  state.save();
+  await state.save();
 }
 export async function lockPassword(config, state, name) {
   if(config.helper)return helperCall(config,'lockPassword',[name]);
@@ -101,6 +101,7 @@ export function dashboard(config, state,health={}) {
   return [
     '🖥 ' + config.server,
     'Версия: '+VERSION,
+    'База данных: '+(state.backend==='postgres'?'PostgreSQL':'SQLite'),
     'Система: ' + os.platform() + ' ' + os.release(),
     'Аптайм: ' + Math.floor(os.uptime() / 3600) + ' ч.',
     'Нагрузка: ' + os.loadavg().map(n => n.toFixed(2)).join(' / '),
@@ -152,5 +153,5 @@ export async function recoverSessions(state,boot) {
     }catch{}
   }
   for(const [id,s] of Object.entries(state.data.sessions))if(s.source==='logind'&&!known.has(id))delete state.data.sessions[id];
-  state.save();
+  await state.save();
 }

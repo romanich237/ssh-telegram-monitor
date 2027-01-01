@@ -34,30 +34,30 @@ test('не считает события до авторизации завер�
   assert.equal(parseEvent({ ...row('Accepted password for root from 198.51.100.10 port 22 ssh2'), SYSLOG_IDENTIFIER: 'sudo' }), null);
   assert.equal(parseEvent({ ...row('Accepted password for root from 198.51.100.10 port 22 ssh2'), _UID: '1001', _EXE: '/usr/bin/logger' }), null);
 });
-test('сессия, завершение, дедупликация и сохранение курсора', t => {
+test('сессия, завершение, дедупликация и сохранение курсора', async t => {
   const { config, state, dir } = setup(t);
   const event = row('Accepted password for root from 198.51.100.10 port 5555 ssh2', '1');
-  handleEntry(config, state, event); handleEntry(config, state, event);
+  await handleEntry(config, state, event); await handleEntry(config, state, event);
   assert.equal(state.data.stats.success, 1);
   assert.equal(Object.keys(state.data.sessions).length, 1);
-  handleEntry(config, state, row('Disconnected from user root 198.51.100.10 port 5555', '2'));
-  handleEntry(config, state, row('pam_unix(sshd:session): session closed for user root', '3'));
+  await handleEntry(config, state, row('Disconnected from user root 198.51.100.10 port 5555', '2'));
+  await handleEntry(config, state, row('pam_unix(sshd:session): session closed for user root', '3'));
   assert.equal(state.data.stats.session, 1);
   assert.equal(Object.keys(state.data.sessions).length, 0);
   const reopened = createState(dir);
   assert.equal(reopened.data.cursor, '3'); assert.equal(reopened.data.outbox.length, 2);
 });
-test('порог блокировки, белый список и отключение для пользователя', t => {
+test('порог блокировки, белый список и отключение для пользователя', async t => {
   const { config, state } = setup(t);
   Object.assign(config, { autoBlock: true, blocking: true, maxAttempts: 2, whitelist: ['203.0.113.1'] });
-  assert.equal(handleEntry(config, state, row('Failed password for root from 198.51.100.10 port 1111 ssh2')), null);
-  assert.equal(handleEntry(config, state, row('Failed password for root from 198.51.100.10 port 1111 ssh2')), '198.51.100.10');
+  assert.equal(await handleEntry(config, state, row('Failed password for root from 198.51.100.10 port 1111 ssh2')), null);
+  assert.equal(await handleEntry(config, state, row('Failed password for root from 198.51.100.10 port 1111 ssh2')), '198.51.100.10');
   state.data.settings.users = { admin: { fail2ban: false } };
   for (let i = 0; i < 3; i++) {
-    assert.equal(handleEntry(config, state, row('Failed password for admin from 198.51.100.20 port 2222 ssh2')), null);
-    assert.equal(handleEntry(config, state, row('Failed password for root from 203.0.113.1 port 1111 ssh2')), null);
+    assert.equal(await handleEntry(config, state, row('Failed password for admin from 198.51.100.20 port 2222 ssh2')), null);
+    assert.equal(await handleEntry(config, state, row('Failed password for root from 203.0.113.1 port 1111 ssh2')), null);
   }
-  assert.equal(handleEntry(config, state, row('Failed password for root from 198.51.100.10 port 1111 ssh2', 'old', Date.now() - 86400000)), null);
+  assert.equal(await handleEntry(config, state, row('Failed password for root from 198.51.100.10 port 1111 ssh2', 'old', Date.now() - 86400000)), null);
 });
 test('не удаляет уведомление при сетевой ошибке; доставляет при повторе', async t => {
   const { config, state } = setup(t);
@@ -108,12 +108,12 @@ test('SQLite импортирует JSON и сохраняет старый фа
   state.remember('cursor',Date.now());state.save();state.close();
   const next=createState(dir);assert.equal(next.data.stats.success,4);assert.ok(Object.hasOwn(next.data.seen,'cursor'));assert.ok(fs.existsSync(path.join(dir,'state.json')));next.close();
 });
-test('повторный курсор после другого события не учитывается', t=>{
+test('повторный курсор после другого события не учитывается', async t=>{
   const {config,state}=setup(t);
   const a=row('Failed password for root from 198.51.100.10 port 5555 ssh2','a');
-  handleEntry(config,state,a);
-  handleEntry(config,state,row('Failed password for root from 198.51.100.10 port 5555 ssh2','b'));
-  handleEntry(config,state,a);
+  await handleEntry(config,state,a);
+  await handleEntry(config,state,row('Failed password for root from 198.51.100.10 port 5555 ssh2','b'));
+  await handleEntry(config,state,a);
   assert.equal(state.data.stats.failure,2);assert.equal(state.data.cursor,'b');
 });
 test('приоритет и постоянная ошибка не блокируют очередь', async t=>{
@@ -131,7 +131,7 @@ test('приоритет и постоянная ошибка не блокир�
 test('группировка ошибок хранит статистику и создаёт итог', async t=>{
   const {flushIncidents}=await import('../src/monitoring.js');
   const {config,state}=setup(t,{FAILURE_SUMMARY_SECONDS:'30'});
-  for(let i=0;i<4;i++)handleEntry(config,state,row('Failed password for root from 198.51.100.10 port 5555 ssh2'));
+  for(let i=0;i<4;i++)await handleEntry(config,state,row('Failed password for root from 198.51.100.10 port 5555 ssh2'));
   assert.equal(state.data.stats.failure,4);assert.equal(state.data.outbox.length,1);
   flushIncidents(config,state,Date.now()+31000);
   assert.equal(state.data.outbox.length,2);assert.match(state.data.outbox[1].text,/3/);
@@ -174,4 +174,28 @@ test('hub принимает подписанные события, игнори
   assert.equal(state.data.outbox.length,1);
   await assert.rejects(publish({...agent,agentSecret:'y'.repeat(48)},event),/401/);
   await publish(agent,{type:'heartbeat',status:{sessions:2}});assert.equal(state.data.remote.agent1.name,'Test server');
+});
+
+test('PostgreSQL требует TLS и не передаёт URL-параметры в драйвер',async()=>{
+  const {postgresOptions}=await import('../src/postgres.js');
+  const config={databaseUrl:'postgresql://test:p%40ss@example.com:5432/db?sslmode=require',databaseInstance:'server-1'};
+  const options=postgresOptions(config);
+  assert.equal(options.password,'p@ss');assert.equal(options.ssl.rejectUnauthorized,true);assert.equal(options.database,'db');
+  assert.throws(()=>postgresOptions({...config,databaseUrl:'postgresql://test:pass@example.com/db?sslmode=disable'}),/TLS/);
+  assert.throws(()=>postgresOptions({...config,databaseUrl:'postgresql://test:pass@example.com/db?pgbouncer=true'}),/pooler/);
+});
+test('PostgreSQL транзакции и namespace используют параметры',async()=>{
+  const {openPostgres}=await import('../src/postgres.js');
+  const calls=[];
+  const fake={on(){},async connect(){},async end(){},async query(sql,params){calls.push([sql,params]);return {rows:sql.includes('pg_try_advisory_lock')?[{locked:true}]:[]};}};
+  const config={databaseUrl:'postgresql://test:pass@example.com/db',databaseInstance:'server-1'};
+  const backend=await openPostgres(config,()=>{},()=>fake);
+  await backend.write([{section:'history',id:'1',value:'"test"'}],[{section:'history',id:'2'}]);
+  assert.ok(calls.some(([sql,p])=>sql.startsWith('INSERT')&&p[0]==='server-1'&&JSON.parse(p[1])[0].value==='"test"'));
+  assert.ok(calls.some(([sql])=>sql==='COMMIT'));await backend.close();
+});
+test('облачная конфигурация и автообновление валидируются',t=>{
+  const {config}=setup(t,{DATABASE_TYPE:'postgres',DATABASE_URL:'postgresql://test:pass@example.com/db',DATABASE_INSTANCE:'a1',AUTO_UPDATE_ENABLED:'true',AUTO_UPDATE_INTERVAL_HOURS:'12'});
+  assert.equal(config.databaseType,'postgres');assert.equal(config.autoUpdate,true);assert.equal(config.autoUpdateInterval,12);
+  assert.throws(()=>setup(t,{DATABASE_TYPE:'postgres'}),/DATABASE_URL/);
 });

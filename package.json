@@ -1,6 +1,6 @@
 {
   "name": "ssh-telegram-monitor",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Мониторинг SSH и управление безопасностью Linux через Telegram",
   "type": "module",
   "private": true,
@@ -12,5 +12,8 @@
     "start": "node src/index.js",
     "check": "for file in src/*.js scripts/*.js; do node --check \"$file\" || exit 1; done",
     "test": "node --test scripts/verify.js"
+  },
+  "optionalDependencies": {
+    "pg": "^8.23.1"
   }
 }

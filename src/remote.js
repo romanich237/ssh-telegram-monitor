@@ -57,7 +57,7 @@ export function startHub(config,state) {
           if(d.history.length>10000)d.history.shift();
         }
       } else return end(400);
-      state.save(); return end(204);
+      await state.save(); return end(204);
     } catch {if(!res.headersSent)end(400);}
   };
   const server=config.tlsCert?https.createServer({cert:fs.readFileSync(config.tlsCert),key:fs.readFileSync(config.tlsKey)},handler):http.createServer(handler);

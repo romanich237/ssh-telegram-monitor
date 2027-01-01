@@ -1,0 +1,11 @@
+[Unit]
+Description=SSH Telegram Monitor GitHub update
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/ssh-telegram-monitor
+Environment=SSH_MONITOR_NODE=@NODE@
+ExecStart=/opt/ssh-telegram-monitor/update.sh --auto
+TimeoutStartSec=900

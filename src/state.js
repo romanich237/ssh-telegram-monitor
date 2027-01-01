@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { openPostgres } from './postgres.js';
 
 export function prepareStateDir(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -10,15 +11,46 @@ export function prepareStateDir(dir) {
   }
 }
 
-// Каждая запись хранится отдельно; старый JSON импортируется один раз без удаления.
-export function createState(dir) {
-  prepareStateDir(dir);
-  const legacy = path.join(dir, 'state.json');
-  const file = path.join(dir, 'state.sqlite');
-  if (fs.existsSync(file) && !fs.lstatSync(file).isFile()) throw new Error('Недопустимый файл SQLite');
-  const db = new DatabaseSync(file);
-  fs.chmodSync(file, 0o600);
+// SQLite сохраняет записи транзакционно; PostgreSQL использует тот же формат строк.
+function sqliteStorage(dir) {
+  const file=path.join(dir,'state.sqlite');
+  if(fs.existsSync(file)&&!fs.lstatSync(file).isFile())throw new Error('Недопустимый файл SQLite');
+  const db=new DatabaseSync(file);
+  fs.chmodSync(file,0o600);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS records (section TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(section,id));');
+  const put=db.prepare('INSERT INTO records(section,id,value) VALUES(?,?,?) ON CONFLICT(section,id) DO UPDATE SET value=excluded.value');
+  const remove=db.prepare('DELETE FROM records WHERE section=? AND id=?');
+  return {read:()=>db.prepare('SELECT section,id,value FROM records ORDER BY section,id').all(),write(upserts,deletes){
+    db.exec('BEGIN IMMEDIATE');
+    try{for(const r of upserts)put.run(r.section,r.id,r.value);for(const r of deletes)remove.run(r.section,r.id);db.exec('COMMIT');}
+    catch(error){db.exec('ROLLBACK');throw error;}
+  },close:()=>db.close()};
+}
+function readLocalRows(dir) {
+  const file=path.join(dir,'state.sqlite');
+  if(!fs.existsSync(file))return [];
+  if(!fs.lstatSync(file).isFile())throw new Error('Недопустимый файл SQLite');
+  const db=new DatabaseSync(file,{readOnly:true});
+  try{return db.prepare('SELECT section,id,value FROM records ORDER BY section,id').all();}finally{db.close();}
+}
+export function createState(dir,config={},onFatal=()=>{}) {
+  prepareStateDir(dir);
+  if(config.databaseType==='postgres')return createRemoteState(dir,config,onFatal);
+  const storage=sqliteStorage(dir);
+  return buildState(dir,storage,storage.read());
+}
+async function createRemoteState(dir,config,onFatal) {
+  const storage=await openPostgres(config,onFatal);
+  try {
+    const rows=await storage.read();
+    // Импортируем локальную SQLite только в совершенно пустое пространство БД.
+    const source=rows.length?rows:readLocalRows(dir);
+    const state=buildState(dir,storage,source,rows.length===0);
+    await state.save();return state;
+  }catch(error){await storage.close();throw error;}
+}
+function buildState(dir,storage,rows,importing=false) {
+  const legacy=path.join(dir,'state.json');
   const defaults = {
     cursor: null, since: null, stats: { success: 0, failure: 0, session: 0, sudo: 0, sftp: 0, security: 0 },
     history: [], sessions: {}, attempts: {}, topics: {}, outbox: [], settings: {}, managedUsers: [], blocks: {},
@@ -32,7 +64,6 @@ export function createState(dir) {
   let sequence = 0;
   let lastTime = 0;
   const stamp = () => { const now=Math.max(Date.now(),lastTime); if(now!==lastTime){lastTime=now;sequence=0;} return String(now).padStart(16,'0')+':'+String(++sequence).padStart(10,'0')+':'+crypto.randomUUID(); };
-  const rows = db.prepare('SELECT section,id,value FROM records ORDER BY section,id').all();
   if (rows.length === 0 && fs.existsSync(legacy)) {
     const old = JSON.parse(fs.readFileSync(legacy, 'utf8'));
     for (const key of Object.keys(defaults)) if (Object.hasOwn(old,key)) data[key] = old[key];
@@ -44,33 +75,47 @@ export function createState(dir) {
       if (arrays.has(row.section)) data[row.section].push(value);
       else if (collections.has(row.section)) Object.defineProperty(data[row.section], row.id, { value, enumerable:true, writable:true, configurable:true });
       else data[row.section] = value;
-      if(row.section!=='seen')previous.set(JSON.stringify([row.section,row.id]), row.value);
+      if(!importing&&row.section!=='seen')previous.set(JSON.stringify([row.section,row.id]), row.value);
     }
     data.stats = { ...defaults.stats, ...data.stats };
   }
   for(const name of arrays) for(const item of data[name]) if(item._order) { const [time,num]=item._order.split(':').map(Number); if(time>lastTime){lastTime=time;sequence=num;} else if(time===lastTime) sequence=Math.max(sequence,num); }
-  const upsert = db.prepare('INSERT INTO records(section,id,value) VALUES(?,?,?) ON CONFLICT(section,id) DO UPDATE SET value=excluded.value');
-  const remove = db.prepare('DELETE FROM records WHERE section=? AND id=?');
-  const save = () => {
-    const next = new Map();
-    for (const [section,value] of Object.entries(data)) {
+  let queue=Promise.resolve(),failure=null,closed=false;
+  function collect() {
+    const next=new Map(),upserts=[],deletes=[];
+    for(const [section,value] of Object.entries(data)) {
       if(section==='seen')continue;
-      // Для массивов ключ сохраняет порядок; стабильный ID не меняется при удалении первой строки.
-      const entries = arrays.has(section) ? value.map((v,i) => {
-        if (!v._order) v._order = stamp();
-        return [v._order,v];
-      }) : collections.has(section) ? Object.entries(value) : [['',value]];
-      // Сортировка очереди выполняется при доставке; порядок истории — по времени добавления.
-      for (const [id,item] of entries) next.set(JSON.stringify([section,id]),JSON.stringify(item));
+      const entries=arrays.has(section)?value.map(v=>{if(!v._order)v._order=stamp();return[v._order,v];}):collections.has(section)?Object.entries(value):[['',value]];
+      for(const [id,item] of entries)next.set(JSON.stringify([section,id]),JSON.stringify(item));
     }
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const [key,value] of next) if (previous.get(key) !== value) upsert.run(...JSON.parse(key),value);
-      for (const key of previous.keys()) if (!next.has(key)) remove.run(...JSON.parse(key));
-      for(const id of dirtySeen)if(Object.hasOwn(data.seen,id))upsert.run('seen',id,JSON.stringify(data.seen[id]));else remove.run('seen',id);
-      db.exec('COMMIT');dirtySeen.clear();
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
-    previous.clear(); for (const [key,value] of next) previous.set(key,value);
+    for(const [key,value] of next)if(previous.get(key)!==value){const [section,id]=JSON.parse(key);upserts.push({section,id,value});}
+    for(const key of previous.keys())if(!next.has(key)){const [section,id]=JSON.parse(key);deletes.push({section,id});}
+    const seen=new Set(dirtySeen);
+    for(const id of seen)if(Object.hasOwn(data.seen,id))upserts.push({section:'seen',id,value:JSON.stringify(data.seen[id])});else deletes.push({section:'seen',id});
+    return {next,upserts,deletes,seen};
+  }
+  function commit(snapshot) {
+    previous.clear();for(const [key,value] of snapshot.next)previous.set(key,value);
+  }
+  const save=()=>{
+    if(closed)throw new Error('База данных закрыта');
+    if(!storage.async){
+      const snapshot=collect();
+      if(snapshot.upserts.length||snapshot.deletes.length)storage.write(snapshot.upserts,snapshot.deletes);
+      dirtySeen.clear();commit(snapshot);return;
+    }
+    // Для облака все транзакции выполняются последовательно. Ждём COMMIT до продвижения курсора.
+    const result=queue.then(async()=>{
+      if(failure)throw failure;
+      const snapshot=collect();
+      for(const id of snapshot.seen)dirtySeen.delete(id);
+      try {
+        if(snapshot.upserts.length||snapshot.deletes.length)await storage.write(snapshot.upserts,snapshot.deletes);
+        commit(snapshot);
+      }catch(error){for(const id of snapshot.seen)dirtySeen.add(id);failure=error;throw error;}
+    });
+    queue=result.catch(()=>{});
+    return result;
   };
   const enqueue = (kind, text, buttons = null, ip = null, extra = {}) => {
     const priority = ['2fa','security','success','general'].includes(kind) ? 1 : 0;
@@ -97,7 +142,7 @@ export function createState(dir) {
     data.audit=data.audit.filter(e=>e.time>=cutoff);
     data.deadLetters=data.deadLetters.filter(e=>e.failedAt>=cutoff).slice(-500);
   };
-  if(!rows.length)for(const id of Object.keys(data.seen))dirtySeen.add(id);
-  save();
-  return { data, save, enqueue, remember, audit, cleanup, close:()=>db.close() };
+  if(!rows.length||importing)for(const id of Object.keys(data.seen))dirtySeen.add(id);
+  if(!storage.async)save();
+  return {data,save,enqueue,remember,audit,cleanup,backend:storage.async?'postgres':'sqlite',close:()=>{closed=true;return storage.async?queue.then(()=>storage.close()):storage.close();}};
 }

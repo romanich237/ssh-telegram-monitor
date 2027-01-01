@@ -40,6 +40,12 @@ export function loadConfig(env = process.env) {
   }));
   const config = {
     token, owner, group, topics, jail, mode,
+    databaseType:read('DATABASE_TYPE','sqlite').toLowerCase(),
+    databaseUrl:read('DATABASE_URL'),
+    databaseInstance:read('DATABASE_INSTANCE')||os.hostname(),
+    databaseSSLCA:read('DATABASE_SSL_CA'),
+    autoUpdate:flag('AUTO_UPDATE_ENABLED'),
+    autoUpdateInterval:number('AUTO_UPDATE_INTERVAL_HOURS',24,1,168),
     helper:flag('USE_PRIVILEGED_HELPER'), helperSocket:read('HELPER_SOCKET','/run/ssh-telegram-privileged/control.sock'),
     adminIds: list('ADMIN_IDS').map(id=>{if(!/^[1-9]\d{0,15}$/.test(id))throw new Error('Некорректный ADMIN_IDS');return id;}),
     viewerIds: list('VIEWER_IDS').map(id=>{if(!/^[1-9]\d{0,15}$/.test(id))throw new Error('Некорректный VIEWER_IDS');return id;}),
@@ -68,6 +74,9 @@ export function loadConfig(env = process.env) {
     twoFATimeout: number('2FA_TIMEOUT', 30, 10, 120),
     twoFAWhitelist: ipList('2FA_WHITELIST_IPS')
   };
+  if(!['sqlite','postgres'].includes(config.databaseType))throw new Error('DATABASE_TYPE должен быть sqlite или postgres');
+  if(config.databaseType==='postgres'&&!config.databaseUrl)throw new Error('Укажите DATABASE_URL для PostgreSQL');
+  if(config.databaseType==='postgres'&&!/^[a-zA-Z0-9._-]{1,100}$/.test(config.databaseInstance))throw new Error('Некорректный DATABASE_INSTANCE');
   if (config.autoBlock && !config.blocking) throw new Error('AUTO_BLOCK требует ENABLE_BLOCKING=true');
   if (config.disconnectOnBlock && !config.blocking) throw new Error('DISCONNECT_ON_BLOCK требует ENABLE_BLOCKING=true');
   if(mode==='agent') {

@@ -2,26 +2,88 @@
 # Установка и обновление с резервной копией. PAM/sshd_config/брандмауэр не изменяются.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-mode=auto; action=install; setup=false
+mode=auto; action=install; setup=false; noninteractive=false
+source scripts/install-deps.sh
 for arg in "$@"; do
   case "$arg" in
     --privileged) mode=root ;;
     --isolated) mode=isolated ;;
     --monitor-only) mode=monitor ;;
     --setup) setup=true ;;
+    --non-interactive) noninteractive=true ;;
     --rollback) action=rollback ;;
     --uninstall) action=uninstall ;;
     --pm2) action=pm2 ;;
     *) echo "Использование: $0 [--setup] [--monitor-only|--isolated|--privileged|--pm2|--rollback|--uninstall]"; exit 1 ;;
   esac
 done
+configure_db(){
+  local file=$1 current choice url='' instance='' ca='' auto interval allow_pam
+  current=$("$node_bin" scripts/setup-env.js get "$file" DATABASE_TYPE);current=${current:-sqlite}
+  echo "База данных: 1 — SQLite (локально), 2 — PostgreSQL (облачная). Сейчас: $current"
+  read -rp "Выберите [оставить текущую]: " choice
+  case "${choice:-keep}" in
+    1) if [[ $current == postgres ]];then
+         echo 'Данные PostgreSQL не переносятся обратно автоматически. Облачная база останется нетронутой.'
+         read -rp 'Переключиться на локальную SQLite? [y/N]: ' confirm;[[ $confirm =~ ^[yY]$ ]]||return 1
+       fi; current=sqlite ;;
+    2) current=postgres
+       read -rsp 'PostgreSQL URI (скрыт; Enter — сохранить ранее указанный): ' url;echo
+       read -rp 'Уникальный ID инстанса [hostname/текущий]: ' instance
+       read -rp 'Путь к CA-сертификату [системные CA/текущий]: ' ca ;;
+    keep) ;;
+    *) echo 'Некорректный выбор';return 1;;
+  esac
+  auto=$("$node_bin" scripts/setup-env.js get "$file" AUTO_UPDATE_ENABLED);auto=${auto:-false}; [[ $auto != 1 ]] || auto=true; [[ $auto != 0 ]] || auto=false
+  read -rp "Автообновление GitHub? [y/n, текущий $auto]: " choice
+  case "${choice:-keep}" in y|Y)auto=true;;n|N)auto=false;;keep);;*)return 1;;esac
+  interval=$("$node_bin" scripts/setup-env.js get "$file" AUTO_UPDATE_INTERVAL_HOURS);interval=${interval:-24}
+  allow_pam=$("$node_bin" scripts/setup-env.js get "$file" AUTO_UPDATE_ALLOW_PAM);allow_pam=${allow_pam:-false}; [[ $allow_pam != 1 ]] || allow_pam=true; [[ $allow_pam != 0 ]] || allow_pam=false
+  if [[ $auto == true ]];then
+    read -rp "Проверять раз в сколько часов [$interval]: " choice;interval=${choice:-$interval}
+    if [[ $("$node_bin" scripts/setup-env.js get "$file" 2FA_ENABLED) =~ ^(true|1)$ ]];then
+      echo 'Автообновление временно останавливает PAM. Не включайте без резервного доступа.'
+      read -rp 'Разрешить при активном PAM? [y/N]: ' choice
+      if [[ $choice =~ ^[yY]$ ]];then allow_pam=true;else allow_pam=false;fi
+    fi
+  fi
+  SETUP_DB_TYPE="$current" SETUP_DATABASE_URL="$url" SETUP_DATABASE_INSTANCE="$instance" SETUP_DATABASE_CA="${ca:-}" SETUP_AUTO_UPDATE="$auto" SETUP_AUTO_INTERVAL="$interval" SETUP_ALLOW_PAM="$allow_pam" "$node_bin" scripts/setup-env.js configure "$file"
+  unset url
+}
+npm_for(){
+  local root=$1
+  if [[ -f "$(dirname "$node_bin")/../lib/node_modules/npm/bin/npm-cli.js" ]];then
+    (cd "$root";"$node_bin" "$(dirname "$node_bin")/../lib/node_modules/npm/bin/npm-cli.js" ci --include=optional --ignore-scripts --no-audit --no-fund)
+  else
+    command -v npm >/dev/null || { echo 'Для PostgreSQL требуется npm';return 1; }
+    (cd "$root";PATH="$(dirname "$node_bin"):$PATH" npm ci --include=optional --ignore-scripts --no-audit --no-fund)
+  fi
+  (cd "$root";"$node_bin" --input-type=module -e 'await import("pg")')
+}
 if [[ $action == pm2 ]]; then
   [[ $EUID -ne 0 ]] || { echo "Для обычного PM2 используйте непривилегированного пользователя"; exit 1; }
   command -v pm2 >/dev/null || { echo "Установите PM2 отдельно: npm install -g pm2"; exit 1; }
-  command -v node >/dev/null && node -e 'process.exit(process.versions.node.split(".").map(Number)[0]>22 || process.versions.node.split(".").map(Number)[0]===22 && process.versions.node.split(".").map(Number)[1]>=13 ? 0 : 1)' || { echo 'Требуется Node.js >=22.13';exit 1; }
-  [[ -f .env ]] || { cp .env.example .env; chmod 0600 .env; echo 'Заполните .env и повторите запуск';exit 0; }
-  node --input-type=module -e 'import {loadConfig} from "./src/config.js";loadConfig()'
-  pm2 startOrRestart ecosystem.config.cjs --update-env && pm2 save
+  node_bin=$(choose_node) || { echo "Требуется Node.js >=22.13";exit 1; }
+  pm_fresh=false
+  if ! pm2 describe ssh-telegram-monitor >/dev/null 2>&1;then pm_fresh=true;fi
+  if [[ ! -f .env ]];then
+    cp .env.example .env;chmod 0600 .env
+    if ! $noninteractive && [[ -t 0 ]];then
+      read -rsp 'Токен Telegram: ' token;echo;read -rp 'Личный Telegram ID: ' owner
+      [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]+$ && $owner =~ ^[1-9][0-9]{0,15}$ ]]||exit 1
+      sed -i "s|^BOT_TOKEN=.*|BOT_TOKEN=$token|;s|^TELEGRAM_CHAT_ID=.*|TELEGRAM_CHAT_ID=$owner|" .env;unset token owner
+    else echo 'Заполните .env и повторите запуск';exit 0;fi
+  fi
+  if ! $noninteractive && [[ -t 0 ]] && { $setup||$pm_fresh; };then configure_db .env;fi
+  db_type=$("$node_bin" scripts/setup-env.js get .env DATABASE_TYPE)
+  [[ $db_type != postgres ]] || npm_for "$PWD"
+  "$node_bin" scripts/check-database.js
+  SSH_MONITOR_NODE="$node_bin" pm2 startOrRestart ecosystem.config.cjs --only ssh-telegram-monitor --update-env
+  read -r auto interval allow_pam database < <("$node_bin" scripts/updater-settings.js .env)
+  if [[ $auto == true ]];then
+    SSH_MONITOR_NODE="$node_bin" pm2 startOrRestart ecosystem.config.cjs --only ssh-telegram-updater --update-env
+  else pm2 delete ssh-telegram-updater >/dev/null 2>&1 || true;fi
+  pm2 save
   exit
 fi
 [[ $EUID -eq 0 ]] || { echo "Запустите через sudo: sudo bash install.sh"; exit 1; }
@@ -31,12 +93,15 @@ target=/opt/ssh-telegram-monitor
 units=/etc/systemd/system
 service=ssh-telegram-monitor.service
 helper=ssh-telegram-privileged.service
+updater=ssh-telegram-update.service
+timer=ssh-telegram-update.timer
 backup=/var/backups/ssh-telegram-monitor
+command -v flock >/dev/null && { exec 8>/run/lock/ssh-telegram-monitor-install.lock;flock -n 8||{ echo "Установка уже выполняется";exit 1; }; }
 pam_hook() { [[ -f /etc/pam.d/sshd ]] && grep -Eq '^[[:space:]]*[^#[:space:]].*(ssh-telegram-monitor|ssh_2fa_check|ssh_login_notify|ssh_pam_2fa)' /etc/pam.d/sshd; }
 if [[ $action == uninstall ]]; then
   if pam_hook; then echo 'Сначала безопасно удалите PAM-хук и проверьте резервный SSH-доступ.';exit 1;fi
-  systemctl disable --now "$service" "$helper" 2>/dev/null || true
-  rm -f "$units/$service" "$units/$helper"
+  systemctl disable --now "$timer" "$service" "$helper" 2>/dev/null || true
+  rm -f "$units/$service" "$units/$helper" "$units/$updater" "$units/$timer"
   systemctl daemon-reload
   # Настройки, база, резервные копии и пользователь сохраняются.
   [[ ! -d $target ]] || mv "$target" "$target.removed.$(date +%s)"
@@ -61,7 +126,9 @@ restore_backup() {
       cp -a "$dir/$name" "/var/lib/$name"
     fi
   done
+  for unit in "$updater" "$timer";do if [[ -f "$dir/$unit" ]];then cp -a "$dir/$unit" "$units/$unit";else systemctl disable --now "$unit" 2>/dev/null || true;rm -f "$units/$unit";fi;done
   systemctl daemon-reload
+  if [[ -f "$dir/$timer" && -f "$dir/auto-enabled" ]];then systemctl enable --now "$timer";fi
   if [[ -f "$dir/$helper" ]];then systemctl enable --now "$helper";fi
   systemctl enable --now "$service"
 }
@@ -74,10 +141,13 @@ if [[ -f /etc/os-release ]]; then
   . /etc/os-release
   echo "Система: ${PRETTY_NAME:-Linux}"
 fi
-if $setup && [[ -t 0 ]];then
+fresh=false;[[ -f $environment ]]||fresh=true
+if ! $noninteractive && [[ -t 0 ]] && { $setup||$fresh; };then
+  if [[ $mode == auto ]] || $setup;then
   echo 'Режим: 1 — мониторинг, 2 — изолированный помощник (без PAM), 3 — root (с PAM), 4 — PM2'
   read -rp 'Выберите режим [1]: ' answer
-  case "${answer:-1}" in 1) mode=monitor;; 2) mode=isolated;;3) mode=root;;4) echo 'Запустите без sudo: bash install.sh --pm2';exit;;*)exit 1;;esac
+  case "${answer:-1}" in 1) mode=monitor;; 2) mode=isolated;;3) mode=root;;4) echo 'Запустите без sudo: bash install.sh --pm2 --setup';exit;;*)exit 1;;esac
+  fi
   if [[ ! -f $environment && ! -f .env ]];then
     read -rsp 'Токен Telegram: ' token;echo
     read -rp 'Личный Telegram ID: ' owner
@@ -98,13 +168,17 @@ if $setup && [[ -t 0 ]];then
     fi
   fi
 fi
-node_bin="$(command -v node || true)"
-if [[ -z "$node_bin" ]] || ! "$node_bin" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||a===22&&b>=13?0:1)';then
-  echo 'Требуется Node.js 22.13 или новее. Установите поддерживаемую версию Node.js и повторите запуск.';exit 1
+if ! node_bin=$(choose_node);then
+  if [[ -x /usr/bin/apt-get ]] && ! $noninteractive;then
+    echo 'Установка зависимостей Ubuntu/Debian и официальной сборки Node.js 22 LTS.'
+    install_apt_dependencies
+    node_bin=$(choose_node)
+  else echo 'Требуется Node.js 22.13 или новее.';exit 1;fi
 fi
 [[ $node_bin =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo 'Некорректный путь к Node.js';exit 1; }
 # Не запускаем root-службу с Node.js из домашнего каталога обычного пользователя.
 "$node_bin" --input-type=module -e 'import fs from "node:fs";import path from "node:path";for(let p=fs.realpathSync(process.execPath);;p=path.dirname(p)){const s=fs.statSync(p);if(s.uid!==0||s.mode&0o022)throw Error("Небезопасный путь к Node.js: "+p);if(p==="/")break;}'
+if [[ -x /usr/bin/apt-get ]] && ! $noninteractive && { ! command -v git >/dev/null || ! command -v curl >/dev/null || ! command -v flock >/dev/null; };then install_apt_dependencies;fi
 getent group systemd-journal >/dev/null || { echo 'Не найдена группа systemd-journal';exit 1; }
 for unit in telegram-ui-manager telegram-callback-handler ssh-failed-monitor telegram-action-handler;do
   if systemctl is-active --quiet "$unit.service";then echo "Обнаружена служба v3: $unit. Выполните миграцию по README.";exit 1;fi
@@ -126,14 +200,32 @@ elif ! id "$run_user" >/dev/null 2>&1;then useradd --system --user-group --no-cr
 if [[ $run_user != root ]] && { [[ $(id -u "$run_user") -ge 1000 ]] || [[ $(id -u "$run_user") -eq 0 ]]; };then echo 'Имя ssh-monitor занято обычным пользователем';exit 1;fi
 run_group="$(id -gn "$run_user")"
 use_helper=false; [[ $mode != isolated ]] || use_helper=true
-ENV_FILE="$environment" STATE_DIR=/var/lib/ssh-telegram-monitor USE_PRIVILEGED_HELPER="$use_helper" "$node_bin" --input-type=module -e 'import {loadConfig} from "./src/config.js";const c=loadConfig();if(process.argv[1]==="monitor"&&(c.systemAdmin||c.blocking||c.twoFA))throw Error("Выберите --isolated или --privileged");if(c.twoFA&&process.argv[1]!=="root")throw Error("PAM нужен --privileged");' "$mode"
+candidate=$(mktemp /etc/ssh-telegram-monitor.env.candidate.XXXXXX)
+cp "$environment" "$candidate";chmod 0600 "$candidate"
+trap 'rm -f "$candidate"' EXIT
+if ! $noninteractive && [[ -t 0 ]] && { $setup||$fresh; };then configure_db "$candidate";fi
+db_type=$("$node_bin" scripts/setup-env.js get "$candidate" DATABASE_TYPE);db_type=${db_type:-sqlite}
+ENV_FILE="$candidate" STATE_DIR=/var/lib/ssh-telegram-monitor USE_PRIVILEGED_HELPER="$use_helper" "$node_bin" --input-type=module -e 'import {loadConfig} from "./src/config.js";const c=loadConfig();if(process.argv[1]==="monitor"&&(c.systemAdmin||c.blocking||c.twoFA))throw Error("Выберите --isolated или --privileged");if(c.twoFA&&process.argv[1]!=="root")throw Error("PAM нужен --privileged");' "$mode"
 for file in src/*.js;do "$node_bin" --check "$file";done
 # Код сохраняется в staging до остановки текущей службы.
 stage=$(mktemp -d /opt/ssh-telegram-monitor.staging.XXXXXX)
-trap 'rm -rf "$stage"' EXIT
+trap 'rm -rf "$stage";rm -f "$candidate"' EXIT
 chmod 0755 "$stage";install -d -m 0755 "$stage/src"
 for file in src/*.js;do install -m 0644 "$file" "$stage/src/";done
-install -m 0644 package.json "$stage/"
+install -m 0644 package.json package-lock.json "$stage/"
+install -d -m 0755 "$stage/scripts"
+for file in scripts/*.js;do install -m 0644 "$file" "$stage/scripts/";done
+install -m 0755 update.sh "$stage/"
+if [[ $db_type == postgres ]];then npm_for "$stage";fi
+chown root:"$run_group" "$candidate";chmod 0640 "$candidate"
+if [[ $run_user == root ]];then
+  ENV_FILE="$candidate" STATE_DIR=/var/lib/ssh-telegram-monitor USE_PRIVILEGED_HELPER="$use_helper" "$node_bin" "$stage/scripts/check-database.js"
+else
+  runuser -u "$run_user" -- env ENV_FILE="$candidate" STATE_DIR=/var/lib/ssh-telegram-monitor USE_PRIVILEGED_HELPER="$use_helper" "$node_bin" "$stage/scripts/check-database.js"
+fi
+(cd "$stage";"$node_bin" --test scripts/verify.js)
+read -r auto interval allow_pam database < <("$node_bin" scripts/updater-settings.js "$candidate")
+
 current_backup=''
 if [[ -d $target && -f "$units/$service" ]];then
   install -d -m 0700 "$backup"
@@ -144,6 +236,8 @@ if [[ -d $target && -f "$units/$service" ]];then
   cp -a "$units/$service" "$current_backup/$service"
   [[ ! -f "$units/$helper" ]] || cp -a "$units/$helper" "$current_backup/$helper"
   cp -a "$environment" "$current_backup/environment"
+  for unit in "$updater" "$timer";do [[ ! -f "$units/$unit" ]]||cp -a "$units/$unit" "$current_backup/$unit";done
+  if systemctl is-enabled --quiet "$timer";then touch "$current_backup/auto-enabled";fi
   for name in ssh-telegram-monitor ssh-telegram-privileged;do [[ ! -d "/var/lib/$name" ]] || cp -a "/var/lib/$name" "$current_backup/$name";done
   ln -sfn "$current_backup" "$backup/latest"
 fi
@@ -153,7 +247,7 @@ rollback_on_failure(){
   exit "$code"
 }
 trap rollback_on_failure ERR
-chown root:"$run_group" "$environment";chmod 0640 "$environment"
+install -m 0640 -o root -g "$run_group" "$candidate" "$environment"
 old="$target.previous.$(date +%s)"
 [[ ! -e $target ]] || mv "$target" "$old"
 mv "$stage" "$target"
@@ -169,11 +263,20 @@ else
   systemctl disable --now "$helper" 2>/dev/null || true
   rm -f "$units/$helper"
 fi
+sed "s|@NODE@|$node_bin|g" systemd/ssh-telegram-update.service > "$units/$updater"
+sed "s|@INTERVAL@|$interval|g" systemd/ssh-telegram-update.timer > "$units/$timer"
+chmod 0644 "$units/$updater" "$units/$timer"
 systemctl daemon-reload
+if [[ $auto == true ]];then systemctl enable --now "$timer";systemctl restart "$timer";else systemctl disable --now "$timer" 2>/dev/null||true;fi
 if $use_helper;then systemctl enable --now "$helper";sleep 1;systemctl is-active --quiet "$helper";fi
 systemctl enable "$service";systemctl restart "$service"
-sleep 3
-systemctl is-active --quiet "$service"
+ready=false
+for attempt in $(seq 1 30);do
+  pid=$(systemctl show "$service" --property=MainPID --value)
+  if [[ $pid =~ ^[1-9][0-9]*$ ]] && systemctl is-active --quiet "$service" && "$node_bin" --input-type=module -e 'import fs from "node:fs";const file="/var/lib/ssh-telegram-monitor/ready.json";try{const s=fs.lstatSync(file);if(!s.isFile()||s.size>4096)process.exit(1);const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);const r=JSON.parse(fs.readFileSync(fd,"utf8"));fs.closeSync(fd);process.exit(r.pid===Number(process.argv[1])&&r.version===process.argv[2]?0:1);}catch{process.exit(1);}' "$pid" "$("$node_bin" -p 'require("./package.json").version')";then ready=true;break;fi
+  sleep 1
+done
+$ready||{ echo 'Монитор не подтвердил готовность';false; }
 [[ ! -e $old ]] || rm -rf "$old"
 trap - ERR
 echo "Установка завершена. Журнал: sudo journalctl -u $service -f"

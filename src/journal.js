@@ -59,7 +59,7 @@ export async function followJournal(state, onEntry, stopping, registerChild, con
       state.data.cursor = entry.__CURSOR;
       state.data.since = Number(entry.__REALTIME_TIMESTAMP) / 1000;
     } else state.data.since = Date.now();
-    state.save();
+    await state.save();
   }
   while (!stopping()) {
     const resume = state.data.cursor ? ['--after-cursor', state.data.cursor] : ['--since', '@' + (state.data.since / 1000)];
@@ -93,7 +93,7 @@ export async function followJournal(state, onEntry, stopping, registerChild, con
     if (/cursor|seek/i.test(stderr) && state.data.cursor) {
       console.warn('Курсор недоступен; возобновляем по времени последней записи.');
       state.data.cursor = null;
-      state.save();
+      await state.save();
     }
     await new Promise(resolve => setTimeout(resolve, 3000));
   }

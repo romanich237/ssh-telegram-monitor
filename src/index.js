@@ -19,11 +19,11 @@ const shortDuration = ms => {
   return Math.floor(secs / 3600) + ' ч. ' + Math.floor(secs / 60) % 60 + ' мин. ' + secs % 60 + ' с.';
 };
 
-export function handleEntry(config, state, entry) {
+export async function handleEntry(config, state, entry) {
   const d = state.data;
   if (!entry.__CURSOR || entry.__CURSOR === d.cursor) return null;
   if(Object.hasOwn(d.seen,entry.__CURSOR)) {
-    if(!d.cursor || Number(entry.__REALTIME_TIMESTAMP)/1000>d.since){d.cursor=entry.__CURSOR;d.since=Math.max(d.since||0,Number(entry.__REALTIME_TIMESTAMP)/1000||0);state.save();}
+    if(!d.cursor || Number(entry.__REALTIME_TIMESTAMP)/1000>d.since){d.cursor=entry.__CURSOR;d.since=Math.max(d.since||0,Number(entry.__REALTIME_TIMESTAMP)/1000||0);await state.save();}
     return null;
   }
   const event = parseEvent(entry,config);
@@ -89,7 +89,7 @@ export function handleEntry(config, state, entry) {
   if(autoBan&&!d.pendingBans[autoBan])d.pendingBans[autoBan]={time:Date.now(),user:event?.user,attempts:0};
   d.cursor = entry.__CURSOR;
   d.since = Number(entry.__REALTIME_TIMESTAMP) / 1000 || Date.now();
-  state.save();
+  await state.save();
   return autoBan;
 }
 
@@ -99,10 +99,10 @@ export async function deliverOne(config, state, telegram) {
   if(config.mode==='agent') {
     try{await publish(config,{type:'event',id:item.id,kind:item.kind,text:item.text.slice(0,4000),ip:item.ip});}
     catch(error){if(error.code===400){state.data.deadLetters.push({...item,failedAt:Date.now(),error:error.message});}
-      else if([401,403].includes(error.code)){item.nextAttemptAt=Date.now()+60000;state.save();return true;}else throw error;}
-    state.data.outbox=state.data.outbox.filter(x=>x.id!==item.id);state.save();return true;
+      else if([401,403].includes(error.code)){item.nextAttemptAt=Date.now()+60000;await state.save();return true;}else throw error;}
+    state.data.outbox=state.data.outbox.filter(x=>x.id!==item.id);await state.save();return true;
   }
-  if(state.data.settings.notifications?.[item.kind]===false && !['2fa','security'].includes(item.kind)){state.data.outbox=state.data.outbox.filter(x=>x.id!==item.id);state.save();return true;}
+  if(state.data.settings.notifications?.[item.kind]===false && !['2fa','security'].includes(item.kind)){state.data.outbox=state.data.outbox.filter(x=>x.id!==item.id);await state.save();return true;}
   const target = config.group || config.owner;
   const topics = state.data.topics.group === config.group ? state.data.topics : {};
   const topic = config.topics[item.kind] || topics[item.kind] || (['sudo','sftp','security'].includes(item.kind)?config.topics.general||topics.general:null);
@@ -125,13 +125,13 @@ export async function deliverOne(config, state, telegram) {
         state.data.deadLetters.push({...item,failedAt:Date.now(),error:failure.message});
         state.data.deadLetters=state.data.deadLetters.slice(-500);
       } else if([401,403].includes(failure.code)) {
-        item.attempts=(item.attempts||0)+1;item.nextAttemptAt=Date.now()+Math.min(3600000,60000*2**Math.min(item.attempts-1,6));state.save();return true;
+        item.attempts=(item.attempts||0)+1;item.nextAttemptAt=Date.now()+Math.min(3600000,60000*2**Math.min(item.attempts-1,6));await state.save();return true;
       } else throw failure;
     }
   }
   const index = state.data.outbox.findIndex(row => row.id === item.id);
   if (index >= 0) state.data.outbox.splice(index, 1);
-  state.save();
+  await state.save();
   return true;
 }
 
@@ -160,7 +160,9 @@ async function main() {
   const config = loadConfig();
   prepareStateDir(config.stateDir);
   acquireLock(config.stateDir);
-  const state = createState(config.stateDir);
+  let fatal=false;
+  const state = await createState(config.stateDir,config,error=>{console.error(error.message);fatal=true;process.exitCode=1;setTimeout(()=>process.exit(1),1000).unref();});
+  if(fatal)throw new Error("PostgreSQL недоступен");
   const telegram = config.mode==='agent'?null:new Telegram(config.token);
   const health={journalRunning:false,telegramReady:false};
   let hub;
@@ -171,14 +173,15 @@ async function main() {
     journalChild?.kill();
     control?.closePam();
     hub?.close();
-    exitTimer = setTimeout(() => process.exit(code), 1000);
+    exitTimer = setTimeout(() => process.exit(code), 5000);
+    Promise.resolve().then(()=>state.close()).then(()=>{clearTimeout(exitTimer);process.exit(code);}).catch(()=>{});
   };
   const control = createControl(config, state, telegram, () => finish(1),health);
   process.once('SIGINT', () => finish(0));
   process.once('SIGTERM', () => finish(0));
   const bootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim().replaceAll('-', '');
   for (const [id, session] of Object.entries(state.data.sessions)) if (session.boot !== bootId) delete state.data.sessions[id];
-  state.save();
+  await state.save();
   recoverSessions(state,bootId).catch(()=>{});
 
   try {
@@ -202,8 +205,9 @@ async function main() {
     }
     console.log('SSH Telegram Monitor '+VERSION+' запущен:',config.server);
     watchSecurity(config,state);
-    state.save();
-    const cleanup = setInterval(() => {
+    await state.save();
+    const cleanup = setInterval(async () => {
+      try {
       const now = Date.now();
       for (const [ip, item] of Object.entries(state.data.attempts)) if (now - item.last > config.attemptWindow) delete state.data.attempts[ip];
       control.expireBlocks(now).catch(()=>{});
@@ -211,8 +215,9 @@ async function main() {
       for (const [id, session] of Object.entries(state.data.sessions)) if (session.processStart && processStart(session.pid) !== session.processStart && now - session.time > 60000) delete state.data.sessions[id];
       recoverSessions(state,bootId).catch(()=>{});
       flushIncidents(config,state,now); watchSecurity(config,state); dailyReport(config,state); state.cleanup(config.retentionDays);
-      state.save();
+      await state.save();
       if(config.mode==='agent') publish(config,{type:'heartbeat',status:agentStatus(config,state)}).catch(()=>{});
+      }catch(error){console.error('Не удалось сохранить состояние:',error.message);finish(1);}
     }, 60000);
     cleanup.unref();
     if(config.mode==='agent') publish(config,{type:'heartbeat',status:agentStatus(config,state)}).catch(()=>{});
@@ -235,17 +240,18 @@ async function main() {
         for(const [ip,job] of Object.entries(d.pendingBans)) {
           if(inFlight.size>=3)break;
           if(inFlight.has(ip)||job.nextAttemptAt>now)continue;
-          if(d.blocks[ip]?.until>now||!config.autoBlock||d.settings.autoBlock===false||d.settings.users?.[job.user]?.fail2ban===false||matchesIP(ip,[...config.whitelist,...(d.settings.whitelist||[])])||now-job.time>config.attemptWindow) {delete d.pendingBans[ip];state.save();continue;}
+          if(d.blocks[ip]?.until>now||!config.autoBlock||d.settings.autoBlock===false||d.settings.users?.[job.user]?.fail2ban===false||matchesIP(ip,[...config.whitelist,...(d.settings.whitelist||[])])||now-job.time>config.attemptWindow) {delete d.pendingBans[ip];await state.save();continue;}
           inFlight.add(ip);
-          control.applyBlock(ip,'ban').then(()=>{
+          control.applyBlock(ip,'ban').then(async()=>{
             delete d.pendingBans[ip];
             state.enqueue('security','🚫 Автоматически заблокирован IP: '+ip+'\nСервер: '+config.server,{inline_keyboard:[[ {text:'🔓 Разблокировать',callback_data:'unblock:'+ip} ]]},ip);
-            state.save();
-          }).catch(()=>{job.attempts++;job.nextAttemptAt=Date.now()+Math.min(60000,1000*2**Math.min(job.attempts,6));state.save();}).finally(()=>inFlight.delete(ip));
+            await state.save();
+          }).catch(async()=>{job.attempts++;job.nextAttemptAt=Date.now()+Math.min(60000,1000*2**Math.min(job.attempts,6));await state.save();}).catch(error=>{console.error('Ошибка базы:',error.message);finish(1);}).finally(()=>inFlight.delete(ip));
         }
         await sleep(500);
       }
     }
+    fs.writeFileSync(path.join(config.stateDir,'ready.json'), JSON.stringify({pid:process.pid,version:VERSION,backend:state.backend}),{mode:0o600});
     const journal = followJournal(state, entry => handleEntry(config,state,entry), () => stop, child => {journalChild=child;},config,health);
     await Promise.all([journal, connectTelegram(), outbox(),bans()]);
   } catch (error) {

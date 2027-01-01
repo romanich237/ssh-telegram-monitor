@@ -1,0 +1,9 @@
+[Unit]
+Description=Check SSH Telegram Monitor GitHub updates
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=@INTERVAL@h
+RandomizedDelaySec=300
+Unit=ssh-telegram-update.service
+[Install]
+WantedBy=timers.target

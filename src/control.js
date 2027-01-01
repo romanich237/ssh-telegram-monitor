@@ -64,7 +64,7 @@ export function createControl(config, state, telegram, stop, health={}) {
       const topic = await telegram.call('createForumTopic', { chat_id: config.group, name });
       if (d.topics.group !== config.group) d.topics = { group: config.group };
       d.topics[kind] = topic.message_thread_id;
-      state.save();
+      await state.save();
     }
     await chatSend('✅ Темы настроены.');
   }
@@ -82,7 +82,7 @@ export function createControl(config, state, telegram, stop, health={}) {
       if (config.disconnectOnBlock) for (const session of Object.values(d.sessions)) if (session.ip === ip) await disconnect(session).catch(()=>false);
     } else delete d.blocks[ip];
     state.audit(operation,'success',ip);
-    state.save();
+    await state.save();
   }
   const commands = {
     start: async () => chatSend('SSH Telegram Monitor • '+VERSION+'\nУправление сервером: ' + config.server, menu),
@@ -99,7 +99,7 @@ export function createControl(config, state, telegram, stop, health={}) {
     blacklist:async(op,rule)=>changeList('blacklist',op,rule),
     notifications:async()=>chatSend('🔔 Категории уведомлений\n2FA и безопасность всегда включены.',keyboard(...['success','failure','session','general','sudo','sftp'].map(k=>[button((d.settings.notifications?.[k]===false?'❌ ':'✅ ')+labels[k],'notify:'+k)]),[button('Назад','menu')])),
     export:async(format='csv')=>{if(!['csv','json'].includes(format))throw new Error('/export csv|json');const history=d.history.map(({_order,...e})=>e);const cell=v=>'"'+String(v??'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"';const csv=['time,type,user,ip,server,method',...history.map(e=>[new Date(e.time).toISOString(),e.type,e.user,e.ip,e.server||config.server,e.method].map(cell).join(','))].join('\n');await telegram.document(context.getStore()?.id||config.owner,'ssh-history.'+format,format==='json'?JSON.stringify(history,null,2):csv,format==='json'?'application/json':'text/csv');},
-    retry:async()=>{for(const item of d.outbox)delete item.nextAttemptAt;for(const item of d.deadLetters.splice(0))state.enqueue(item.kind,item.text,item.buttons,item.ip);state.save();await chatSend('Очередь повторно поставлена на доставку.');},
+    retry:async()=>{for(const item of d.outbox)delete item.nextAttemptAt;for(const item of d.deadLetters.splice(0))state.enqueue(item.kind,item.text,item.buttons,item.ip);await state.save();await chatSend('Очередь повторно поставлена на доставку.');},
     sessions:async page=>{
       const p=pageOf(Object.entries(d.sessions),page);
       const rows=p.rows.filter(([,s])=>s.source!=='logind').map(([id,s])=>[button('Завершить: '+s.user+' '+s.ip,'disconnect:'+id)]);
@@ -136,27 +136,27 @@ export function createControl(config, state, telegram, stop, health={}) {
       return confirm('Заблокировать IP '+ip+(duration?' на срок до '+duration+' с.':'')+'?',async()=>{await applyBlock(ip,'ban',duration);await chatSend('🚫 IP заблокирован: '+ip+(d.blocks[normalizeIP(ip)]?.unbanAt?' (временная блокировка)':''));});
     },
     unblock: async ip => { await applyBlock(ip, 'unban'); await chatSend('🔓 IP разблокирован: ' + ip); },
-    enable2fa: async () => { if (!config.twoFA) throw new Error('Сначала включите 2FA_ENABLED и настройте PAM'); d.settings.twoFA = true; state.save(); await chatSend('✅ 2FA включена.'); },
-    disable2fa: async () => confirm('Отключить подтверждение входов в Telegram?', async () => { d.settings.twoFA = false; state.save(); await chatSend('2FA отключена.'); }),
+    enable2fa: async () => { if (!config.twoFA) throw new Error('Сначала включите 2FA_ENABLED и настройте PAM'); d.settings.twoFA = true; await state.save(); await chatSend('✅ 2FA включена.'); },
+    disable2fa: async () => confirm('Отключить подтверждение входов в Telegram?', async () => { d.settings.twoFA = false; await state.save(); await chatSend('2FA отключена.'); }),
     user2fa: async (name, mode) => setUser(name, mode, 'twoFA'),
     userf2b: async (name, mode) => setUser(name, mode, 'fail2ban'),
     attempts: async value => {
       const n = Number(value);
       if (!Number.isSafeInteger(n) || n < 1 || n > 1000) throw new Error('Укажите число от 1 до 1000');
       d.settings.maxAttempts = n;
-      state.save();
+      await state.save();
       await chatSend('✅ Лимит неудачных попыток: ' + n);
     }
   };
   async function changeList(kind,op,rule) {
     if(!['add','del'].includes(op)||!parseRule(rule))throw new Error('Укажите add|del и IP/CIDR');
     const list=new Set(d.settings[kind]||[]);if(op==='add')list.add(rule);else list.delete(rule);
-    d.settings[kind]=[...list];state.save();await chatSend('✅ Настройка сохранена.');
+    d.settings[kind]=[...list];await state.save();await chatSend('✅ Настройка сохранена.');
   }
   async function setUser(name, mode, setting) {
     if (!users().some(user => user.name === name) || !['on', 'off'].includes(mode)) throw new Error('Укажите существующего пользователя и on либо off');
     if (setting === 'twoFA' && !config.twoFA || setting === 'fail2ban' && !config.blocking) throw new Error('Функция отключена в .env');
-    const action = async () => { userSettings(name)[setting] = mode === 'on'; state.save(); await chatSend('✅ Настройка сохранена для ' + name); };
+    const action = async () => { userSettings(name)[setting] = mode === 'on'; await state.save(); await chatSend('✅ Настройка сохранена для ' + name); };
     if (mode === 'off') await confirm('Выключить защиту ' + setting + ' для ' + name + '?', action);
     else await action();
   }
@@ -175,7 +175,7 @@ export function createControl(config, state, telegram, stop, health={}) {
       if(r!=='owner')return;
       const item = pending.get(id);
       if (!item) return chatSend('Запрос уже завершён или истёк.');
-      item.finish(action === 'approve');
+      await item.finish(action === 'approve');
       clearButtons(actor,query.message.message_id);
       return;
     }
@@ -185,7 +185,7 @@ export function createControl(config, state, telegram, stop, health={}) {
       confirmations.delete(id);
       clearButtons(actor,query.message.message_id);
       if (item.expires < Date.now()) return chatSend('Подтверждение устарело.');
-      if(action==='confirm'){try{await item.action();state.audit('confirm','success',actor+' · '+item.label);}catch(error){state.audit('confirm','error',actor+' · '+item.label);throw error;}finally{state.save();}}
+      if(action==='confirm'){try{await item.action();state.audit('confirm','success',actor+' · '+item.label);}catch(error){state.audit('confirm','error',actor+' · '+item.label);throw error;}finally{await state.save();}}
       return;
     }
     if (action === 'disconnect') {
@@ -201,12 +201,12 @@ export function createControl(config, state, telegram, stop, health={}) {
     if (action === 'toggle2fa') return global2fa() ? commands.disable2fa() : commands.enable2fa();
     if (action === 'toggleblock') {
       if (!config.autoBlock) throw new Error('AUTO_BLOCK отключён в .env');
-      const change = async () => { d.settings.autoBlock = !(d.settings.autoBlock ?? true); state.save(); await commands.security(); };
+      const change = async () => { d.settings.autoBlock = !(d.settings.autoBlock ?? true); await state.save(); await commands.security(); };
       return d.settings.autoBlock !== false ? confirm('Отключить автоблокировку?', change) : change();
     }
     if (action === 'reload' && ['ssh', 'fail2ban'].includes(id)) return confirm('Перечитать конфигурацию ' + id + '?', async () => { await reloadService(config, id); await chatSend('✅ Конфигурация перечитана.'); });
     if (action === 'restart') return confirm('Перезапустить монитор?', async () => { await chatSend('Перезапуск…'); stop(); });
-    if(action==='notify'&&['success','failure','session','general','sudo','sftp'].includes(id)){d.settings.notifications||={};d.settings.notifications[id]=d.settings.notifications[id]===false;state.save();return commands.notifications();}
+    if(action==='notify'&&['success','failure','session','general','sudo','sftp'].includes(id)){d.settings.notifications||={};d.settings.notifications[id]=d.settings.notifications[id]===false;await state.save();return commands.notifications();}
     if(Object.hasOwn(commands,action))await commands[action](id);
   }
   async function update(item) {
@@ -221,8 +221,8 @@ export function createControl(config, state, telegram, stop, health={}) {
     if(!raw.startsWith('/')||!Object.hasOwn(commands,command)||!allowed(r,command))return;
     if(!(msg.chat.type==='private'&&String(msg.chat.id)===actor)&&!(r==='owner'&&command==='init'&&String(msg.chat.id)===config.group))return;
     return context.run({id:actor,role:r},async()=>{
-      try{await commands[command](...args);if(!readOnly.has(command)){state.audit(command,'success',actor);state.save();}}
-      catch(error){state.audit(command,'error',actor);state.save();throw error;}
+      try{await commands[command](...args);if(!readOnly.has(command)){state.audit(command,'success',actor);await state.save();}}
+      catch(error){state.audit(command,'error',actor);await state.save();throw error;}
     });
   }
   async function run(stopping) {
@@ -242,11 +242,11 @@ export function createControl(config, state, telegram, stop, health={}) {
         for(const item of batch){
           if(stopping())break;
           if(item.update_id<d.updateId)continue;
-          d.updateId=item.update_id+1;state.save();
+          d.updateId=item.update_id+1;await state.save();
           // Не задерживаем подтверждения SSH из-за медленных системных операций.
           const urgent=/^(approve|deny):/.test(item.callback_query?.data||'')&&String(item.callback_query?.from?.id)===config.owner;
           if(urgent){processUpdate(item).catch(()=>{});continue;}
-          if(queued>=100){state.audit('telegram-queue','overflow');state.save();continue;}
+          if(queued>=100){state.audit('telegram-queue','overflow');await state.save();continue;}
           queued++;queue=queue.then(()=>stopping()?undefined:processUpdate(item)).catch(()=>{}).finally(()=>queued--);
         }
       }catch(error){health.lastPollError=error.message;console.error('Получение команд:',error.message);await sleep(Math.max(3000,(error.retryAfter||0)*1000));}
@@ -283,13 +283,14 @@ export function createControl(config, state, telegram, stop, health={}) {
         const id = crypto.randomUUID();
         let messageId;
         const timer = setTimeout(() => finish(false), config.twoFATimeout * 1000);
-        finish = allowed => {
+        finish = async allowed => {
           if (!pending.delete(id)) return;
           clearTimeout(timer);
           if(messageId)clearButtons(config.owner,messageId);
-          if (!client.destroyed) client.end(allowed ? 'ok\n' : 'deny\n');
+
           state.enqueue('2fa', (allowed ? '✅ Вход разрешён' : '❌ Вход не разрешён') + '\nСервер: ' + config.server + '\nПользователь: ' + req.user + '\nIP: ' + req.ip);
-          state.save();
+          try{await state.save();}catch{allowed=false;stop();}
+          if (!client.destroyed) client.end(allowed?'ok\n':'deny\n');
         };
         pending.set(id, { finish });
         telegram.send(config.owner,'🔐 Подтверждение SSH-входа\nСервер: ' + config.server + '\nПользователь: ' + req.user + '\nIP: ' + req.ip + '\nВремя на решение: ' + config.twoFATimeout + ' с.', {reply_markup:keyboard([button('✅ Разрешить', 'approve:' + id), button('❌ Отклонить', 'deny:' + id)])},10,1,now+config.twoFATimeout*1000)
@@ -301,7 +302,7 @@ export function createControl(config, state, telegram, stop, health={}) {
     server.listen(socket, () => fs.chmodSync(socket, 0o600));
   }
   async function expireBlocks(now=Date.now()) {
-    for(const [ip,block] of Object.entries(d.blocks))if(block.unbanAt&&block.unbanAt<=now&&block.until>now)try{await applyBlock(ip,'unban');state.enqueue('general','🔓 Истёк срок ручной блокировки: '+ip);state.save();}catch{}
+    for(const [ip,block] of Object.entries(d.blocks))if(block.unbanAt&&block.unbanAt<=now&&block.until>now)try{await applyBlock(ip,'unban');state.enqueue('general','🔓 Истёк срок ручной блокировки: '+ip);await state.save();}catch{}
   }
   function closePam() {
     for (const p of pending.values()) p.finish(false);
