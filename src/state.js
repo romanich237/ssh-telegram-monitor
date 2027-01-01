@@ -54,9 +54,9 @@ function buildState(dir,storage,rows,importing=false) {
   const defaults = {
     cursor: null, since: null, stats: { success: 0, failure: 0, session: 0, sudo: 0, sftp: 0, security: 0 },
     history: [], sessions: {}, attempts: {}, topics: {}, outbox: [], settings: {}, managedUsers: [], blocks: {},
-    updateId: 0, dropped: 0, seen: {}, deadLetters: [], audit: [], incidents: {}, remote: {}, health: {}, lastReport: null, securityFiles: {}, pendingBans:{}
+    updateId: 0, dropped: 0, seen: {}, deadLetters: [], audit: [], incidents: {}, remote: {}, health: {}, lastReport: null, securityFiles: {}, pendingBans:{}, loginSeen:{}, loginBaseline:false, accounts:null
   };
-  const collections = new Set(['history','sessions','attempts','topics','outbox','settings','blocks','seen','deadLetters','audit','incidents','remote','health','securityFiles','pendingBans']);
+  const collections = new Set(['history','sessions','attempts','topics','outbox','settings','blocks','seen','deadLetters','audit','incidents','remote','health','securityFiles','pendingBans','loginSeen']);
   const arrays = new Set(['history','outbox','deadLetters','audit']);
   const data = structuredClone(defaults);
   const previous = new Map();
@@ -141,6 +141,8 @@ function buildState(dir,storage,rows,importing=false) {
     data.history=data.history.filter(e=>e.time>=cutoff).slice(-10000);
     data.audit=data.audit.filter(e=>e.time>=cutoff);
     data.deadLetters=data.deadLetters.filter(e=>e.failedAt>=cutoff).slice(-500);
+    for(const [key,time] of Object.entries(data.loginSeen))if(time<cutoff)delete data.loginSeen[key];
+    for(const [key,time] of Object.entries(data.seen))if(time<cutoff){delete data.seen[key];dirtySeen.add(key);}
   };
   if(!rows.length||importing)for(const id of Object.keys(data.seen))dirtySeen.add(id);
   if(!storage.async)save();

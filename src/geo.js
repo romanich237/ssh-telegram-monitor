@@ -28,18 +28,18 @@ function put(key,value,ttl) {
 }
 
 // Пустой токен никогда не инициирует запросы IPinfo. Старый ipwho.is остаётся явным opt-in.
-export async function geoInfo(raw,config={},request=fetch) {
+async function lookup(raw,config={},request=fetch) {
   const token=String(config.ipinfoToken||'').trim();
   const provider=token?'ipinfo':config.geoIP?'ipwho':'';
-  if(!provider)return '';
+  if(!provider)return {};
   const ip=normalizeIP(raw);
-  if(!ip||matchesIP(ip,nonPublic))return '';
+  if(!ip||matchesIP(ip,nonPublic))return {};
   const mode=config.ipinfoMode||'lite',location=config.ipinfoShowLocation!==false;
   const providerKey=provider==='ipinfo'?'ipinfo:'+mode+':'+createHash('sha256').update(token).digest('hex'):'ipwho';
   const key=providerKey+':'+location+':'+ip;
   const saved=cache.get(key);
   if(saved&&saved.expires>Date.now())return saved.value;
-  if((cooldowns.get(providerKey)||0)>Date.now())return '';
+  if((cooldowns.get(providerKey)||0)>Date.now())return {};
   if(pending.has(key))return pending.get(key);
   const task=(async()=>{
     try {
@@ -53,13 +53,24 @@ export async function geoInfo(raw,config={},request=fetch) {
           const retry=raw&&/^\d+$/.test(raw)?Number(raw)*1000:raw?Date.parse(raw)-Date.now():60000;
           cooldowns.set(providerKey,Date.now()+Math.max(30000,Math.min(3600000,Number.isFinite(retry)?retry:60000)));
         }
-        put(key,'',30000);return '';
+        put(key,{},30000);return {};
       }
       const data=await response.json();
       const value=provider==='ipinfo'?formatIPinfo(data,mode,location):data?.success?[data.country,data.city,data.connection?.isp,asn(data.connection?.asn)].map(safe).filter(Boolean).join(', ').slice(0,250):'';
-      put(key,value,value?3600000:30000);return value;
-    } catch {put(key,'',30000);return '';}
+      const details={text:value};
+      if(provider==='ipinfo'&&value) {
+        const network=mode==='core'?data.asn:mode==='legacy'?{}:data;
+        const org=mode==='legacy'?safe(data.org):'';
+        details.country=location?safe(mode==='core'?data.geo?.country:mode==='lite'?data.country_code||data.country:data.country):'';
+        details.asn=mode==='legacy'?asn(org.split(' ')[0]):asn(network?.asn);
+        details.provider=mode==='legacy'?org.replace(/^AS\d+\s*/,''):safe(mode==='core'?network?.name:network?.as_name);
+      }
+      put(key,details,value?3600000:30000);return details;
+    } catch {put(key,{},30000);return {};}
   })();
   pending.set(key,task);
   try{return await task;}finally{pending.delete(key);}
 }
+
+export async function geoInfo(raw,config={},request=fetch) {return (await lookup(raw,config,request)).text||'';}
+export async function geoDetails(raw,config={},request=fetch) {return lookup(raw,config,request);}

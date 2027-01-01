@@ -45,7 +45,8 @@ test('сессия, завершение, дедупликация и сохра
   assert.equal(state.data.stats.session, 1);
   assert.equal(Object.keys(state.data.sessions).length, 0);
   const reopened = createState(dir);
-  assert.equal(reopened.data.cursor, '3'); assert.equal(reopened.data.outbox.length, 2);
+  assert.equal(reopened.data.cursor, '3'); assert.equal(reopened.data.outbox.length, 3);
+  assert.equal(reopened.data.outbox.filter(e=>e.kind==='security').length,1);
 });
 test('порог блокировки, белый список и отключение для пользователя', async t => {
   const { config, state } = setup(t);
@@ -275,4 +276,88 @@ test('настройщик сохраняет локальную БД, не ра
   assert.equal(fs.statSync(file).mode&0o777,0o600);
   execFileSync(process.execPath,['scripts/setup-env.js','configure',file],{env:{...process.env,SETUP_DB_TYPE:'postgres',SETUP_DATABASE_LOCAL:'true',SETUP_DATABASE_URL:''}});
   assert.ok(fs.readFileSync(file,'utf8').includes(uri));
+});
+
+test('новый IP и отпечаток ключа: однократно, отдельно по пользователю, после перезапуска',async t=>{
+  const {config,state,dir}=setup(t);
+  const fingerprint='SHA256:'+'a'.repeat(43);
+  const entry=ip=>row('Accepted publickey for root from '+ip+' port 1234 ssh2: ED25519 '+fingerprint);
+  assert.equal(parseEvent(entry('8.8.8.8')).fingerprint,fingerprint);
+  await handleEntry(config,state,entry('8.8.8.8'));
+  await handleEntry(config,state,entry('8.8.8.8'));
+  const reopened=createState(dir);
+  await handleEntry(config,reopened,entry('1.1.1.1'));
+  const alerts=reopened.data.outbox.filter(e=>e.kind==='security');
+  assert.equal(alerts.length,2);
+  assert.match(alerts[0].text,/SSH-ключ/);assert.doesNotMatch(alerts[1].text,/SSH-ключ/);
+  reopened.close();state.close();
+});
+test('IPinfo: аналитика и новая страна без повтора; выключение геолокации',async t=>{
+  const {enrichAuth}=await import('../src/analytics.js');
+  const {geoDetails}=await import('../src/geo.js');
+  const {config,state}=setup(t,{IPINFO_TOKEN:'test-stats'});
+  const data={country:'United States',country_code:'US',asn:'AS15169',as_name:'Google'};
+  const geo=await geoDetails('8.8.8.8',config,async()=>({ok:true,json:async()=>data}));
+  assert.equal(geo.country,'US');assert.equal(geo.provider,'Google');
+  for(const ip of ['8.8.8.8','1.1.1.1'])await handleEntry(config,state,row('Accepted password for root from '+ip+' port 1234 ssh2'));
+  await enrichAuth(config,state,async()=>geo);
+  assert.equal(state.data.history[0].country,'US');
+  assert.equal(state.data.outbox.filter(x=>x.text.includes('Страна: US')).length,1);
+  const hidden=await geoDetails('8.8.8.8',{...config,ipinfoShowLocation:false},async()=>({ok:true,json:async()=>data}));
+  assert.equal(hidden.country,'');assert.equal(hidden.provider,'Google');
+});
+test('снимок пользователей: создание, удаление, группы, UID и sudo',async t=>{
+  const {accountSnapshot,compareAccounts}=await import('../src/monitoring.js');
+  const {state,config}=setup(t);
+  const p='root:x:0:0::/root:/bin/bash\nold:x:1000:1000::/home/old:/bin/bash';
+  compareAccounts(config,state,accountSnapshot(p,'root:x:0:\nsudo:x:27:',{'/etc/sudoers':'a'}));
+  assert.equal(state.data.outbox.length,0);
+  compareAccounts(config,state,accountSnapshot('root:x:0:0::/root:/bin/bash\nnew:x:1001:1001::/home/new:/bin/bash','root:x:0:\nsudo:x:27:root',{'/etc/sudoers':'b'}));
+  assert.equal(state.data.outbox.length,4);
+  assert.ok(state.data.outbox.some(x=>x.text.includes('Создан пользователь')));
+  assert.ok(state.data.outbox.some(x=>x.text.includes('Удалён пользователь')));
+  assert.ok(state.data.outbox.some(x=>x.text.includes('sudo:27')));
+});
+test('мониторинг: два превышения, восстановление, перезагрузка, агент и APT',async t=>{
+  const {transition,checkBoot,monitorAgents,cpuPercent,securityPackages}=await import('../src/monitoring.js');
+  const {config,state}=setup(t);
+  transition(config,state,'cpu',true,'bad','good');
+  assert.equal(state.data.outbox.length,0);
+  transition(config,state,'cpu',true,'bad','good');transition(config,state,'cpu',true,'bad','good');
+  transition(config,state,'cpu',false,'bad','good');
+  assert.deepEqual(state.data.outbox.map(x=>x.text),['bad','good']);
+  checkBoot(config,state,'old');checkBoot(config,state,'new');checkBoot(config,state,'new');
+  assert.equal(state.data.outbox.length,3);
+  assert.equal(cpuPercent({idle:100,total:200},{idle:120,total:300}),80);
+  const hub={...config,mode:'hub',agentSecrets:'agent1:'+('x'.repeat(40))};
+  monitorAgents(hub,state,1000);monitorAgents(hub,state,1000+config.agentTimeout+1);
+  state.data.remote.agent1={lastSeen:1000+config.agentTimeout+2};
+  monitorAgents(hub,state,1000+config.agentTimeout+2);
+  assert.equal(state.data.outbox.length,5);
+  assert.deepEqual(securityPackages('Inst openssl [1] (2 Ubuntu:22.04/jammy-security [amd64])\nInst ssh (2 Debian-Security:12/oldstable-security [amd64])\nInst other (2 Ubuntu/jammy-updates [amd64])'),['openssl','ssh']);
+});
+test('статистика по серверу, график, безопасный CSV и очистка',async t=>{
+  const {selectAuth,statsText,statsCSV}=await import('../src/analytics.js');
+  const {state}=setup(t);const now=Date.now();
+  state.data.history.push({type:'success',time:now,server:'local',ip:'8.8.8.8',country:'US',provider:'=formula'},{type:'failure',time:now,agentId:'a',server:'remote',ip:'1.1.1.1'},{type:'success',time:now-40*86400000,server:'local'});
+  const selected=selectAuth(state.data.history,7,'all',now);
+  assert.equal(selected.length,2);assert.equal(selectAuth(selected,7,'agent:a',now).length,1);
+  assert.match(statsText(selected,7,now),/█/);assert.match(statsCSV(selected),/"'=formula"/);
+  state.data.loginSeen.old=now-40*86400000;state.remember('old',now-40*86400000);state.cleanup(30);
+  assert.equal(state.data.history.length,2);assert.equal(state.data.loginSeen.old,undefined);assert.equal(state.data.seen.old,undefined);
+});
+test('агент синхронизирует все авторизации независимо от группировки, хаб не считает повторы',async t=>{
+  const {startHub,publish,syncAuth}=await import('../src/remote.js');
+  const {once}=await import('node:events');
+  const {config,state}=setup(t),agentState=setup(t).state,secret='z'.repeat(48);
+  const hub=startHub({...config,hubHost:'127.0.0.1',hubPort:0,agentSecrets:'agent1:'+secret},state);t.after(()=>hub.close());
+  await once(hub,'listening');
+  const agent={...config,mode:'agent',hubUrl:'http://127.0.0.1:'+hub.address().port,agentId:'agent1',agentSecret:secret,server:'Remote'};
+  for(let i=0;i<3;i++)await handleEntry(agent,agentState,row('Failed password for root from 8.8.8.8 port 1234 ssh2'));
+  assert.equal(agentState.data.outbox.length,1);
+  await syncAuth(agent,agentState);assert.equal(state.data.history.length,3);
+  for(const e of agentState.data.history)e.syncPending=true;
+  await syncAuth(agent,agentState);assert.equal(state.data.history.length,3);
+  await publish(agent,{type:'event',id:crypto.randomUUID(),kind:'failure',text:'alert',structuredAuth:true});
+  assert.equal(state.data.history.length,3);assert.equal(state.data.history[0].agentId,'agent1');
 });

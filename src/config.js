@@ -18,7 +18,7 @@ export function loadConfig(env = process.env) {
     if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error('Некорректный параметр: ' + key);
     return value;
   };
-  const list = key => read(key).split(/[\s,]+/).filter(Boolean);
+  const list = (key,fallback='') => read(key,fallback).split(/[\s,]+/).filter(Boolean);
   const ipList = key => list(key).map(ip => {
     if (!parseRule(ip)) throw new Error('Некорректный IP в ' + key);
     return ip;
@@ -58,6 +58,13 @@ export function loadConfig(env = process.env) {
     reportHour:number('DAILY_REPORT_HOUR',9,0,23), dailyReport:flag('DAILY_REPORT_ENABLED'),
     watchSudo:flag('MONITOR_SUDO'), watchSftp:flag('MONITOR_SFTP'),
     watchFiles:flag('MONITOR_SSH_FILES'), diskPath:read('DISK_PATH','/'),
+    watchSSHConfig:flag('MONITOR_SSH_CONFIG',true), watchAccounts:flag('MONITOR_ACCOUNTS',true),
+    alertNewIP:flag('ALERT_NEW_IP',true), alertNewCountry:flag('ALERT_NEW_COUNTRY',true), alertNewKey:flag('ALERT_NEW_KEY',true),
+    cpuAlert:number('ALERT_CPU_PERCENT',90,0,100), memoryAlert:number('ALERT_MEMORY_PERCENT',90,0,100),
+    diskAlert:number('ALERT_DISK_PERCENT',90,0,100), alertReboot:flag('ALERT_REBOOT',true),
+    monitoredServices:list('MONITOR_SERVICES','ssh.service'), agentTimeout:number('AGENT_OFFLINE_SECONDS',180,120,86400)*1000,
+    alertAgentOffline:flag('ALERT_AGENT_OFFLINE',true), securityUpdates:flag('ALERT_SECURITY_UPDATES',true),
+    securityUpdateHours:number('SECURITY_CHECK_HOURS',6,1,168),
     blacklist:ipList('BLACKLIST_IPS'),
     stateDir: path.resolve(read('STATE_DIR', './data')),
     server: read('SERVER_NAME') || os.hostname(),
@@ -78,6 +85,7 @@ export function loadConfig(env = process.env) {
     twoFATimeout: number('2FA_TIMEOUT', 30, 10, 120),
     twoFAWhitelist: ipList('2FA_WHITELIST_IPS')
   };
+  if(config.monitoredServices.some(unit=>! /^(?!-)[a-zA-Z0-9_.@:-]{1,100}$/.test(unit)))throw new Error('Некорректный MONITOR_SERVICES');
   if(config.ipinfoToken&&!['lite','core','legacy'].includes(config.ipinfoMode))throw new Error('IPINFO_MODE должен быть lite, core или legacy');
   if(!['sqlite','postgres'].includes(config.databaseType))throw new Error('DATABASE_TYPE должен быть sqlite или postgres');
   if(config.databaseType==='postgres'&&!config.databaseUrl)throw new Error('Укажите DATABASE_URL для PostgreSQL');

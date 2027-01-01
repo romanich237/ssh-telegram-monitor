@@ -8,8 +8,9 @@ import { Telegram, sleep } from './telegram.js';
 import { createControl } from './control.js';
 import { VERSION } from './version.js';
 import { matchesIP } from './ip.js';
-import { flushIncidents,watchSecurity,dailyReport } from './monitoring.js';
-import { startHub,publish,agentStatus } from './remote.js';
+import { seedLogins,recordAuth,enrichAuth,isAuth } from './analytics.js';
+import { flushIncidents,watchSecurity,dailyReport,watchAccounts,checkBoot,createHealthMonitor } from './monitoring.js';
+import { startHub,publish,agentStatus,syncAuth } from './remote.js';
 import { recoverSessions } from './system.js';
 import { geoInfo } from './geo.js';
 
@@ -34,7 +35,7 @@ export async function handleEntry(config, state, entry) {
       const session = d.sessions[key];
       return session.boot === boot && session.user === user && (pid && session.pid === pid || ip && port && session.ip === ip && session.port === port);
     });
-    let text, buttons, suppress=false;
+    let text, buttons, suppress=false, duplicate=false;
     const base = '\nСервер: ' + config.server + '\nПользователь: ' + user;
     if (type === 'success') {
       if (!sessionId) d.sessions[crypto.randomUUID()] = { user, ip, time, pid, port, boot, processStart: processStart(pid) };
@@ -47,7 +48,7 @@ export async function handleEntry(config, state, entry) {
         const previous = d.attempts[ip];
         const attempts=(previous?.times||[]).filter(ts=>ts>=time-config.attemptWindow && ts<=time);
         // PAM и sshd иногда записывают одну попытку двумя сообщениями.
-        if(previous && previous.pid===pid && previous.user===user && previous.method!==method && (previous.method==='PAM'||method==='PAM') && Math.abs(time-previous.last)<2000) { count=Math.max(1,attempts.length); suppress=true; }
+        if(previous && previous.pid===pid && previous.user===user && previous.method!==method && (previous.method==='PAM'||method==='PAM') && Math.abs(time-previous.last)<2000) { count=Math.max(1,attempts.length); suppress=true;duplicate=true; }
         else {attempts.push(time);count=attempts.length;}
         d.attempts[ip] = { times:attempts.slice(-1000), last:time,count,pid,user,method };
       }
@@ -75,7 +76,8 @@ export async function handleEntry(config, state, entry) {
     }
     else if(type==='sudo') text='⚙️ Использован sudo'+base+'\nЦелевой пользователь: '+event.target;
     else if(type==='sftp') text='📁 Открыта SFTP-сессия'+base+'\nIP: '+ip;
-    if (text) {
+    if (text&&!duplicate) {
+      if(isAuth(event))recordAuth(config,state,event);
       d.stats[type]++;
       d.history.push(event);
       if (d.history.length > 10000) d.history.shift();
@@ -97,7 +99,7 @@ export async function deliverOne(config, state, telegram) {
   const item = state.data.outbox.filter(x=>!(x.nextAttemptAt>Date.now())).sort((a,b)=>(b.priority??(['success','2fa','security','general'].includes(b.kind)?1:0))-(a.priority??(['success','2fa','security','general'].includes(a.kind)?1:0)))[0];
   if (!item) return false;
   if(config.mode==='agent') {
-    try{await publish(config,{type:'event',id:item.id,kind:item.kind,text:item.text.slice(0,4000),ip:item.ip});}
+    try{await publish(config,{type:'event',id:item.id,kind:item.kind,text:item.text.slice(0,4000),ip:item.ip,structuredAuth:true});}
     catch(error){if(error.code===400){state.data.deadLetters.push({...item,failedAt:Date.now(),error:error.message});}
       else if([401,403].includes(error.code)){item.nextAttemptAt=Date.now()+60000;await state.save();return true;}else throw error;}
     state.data.outbox=state.data.outbox.filter(x=>x.id!==item.id);await state.save();return true;
@@ -182,6 +184,7 @@ async function main() {
   process.once('SIGTERM', () => finish(0));
   const bootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim().replaceAll('-', '');
   for (const [id, session] of Object.entries(state.data.sessions)) if (session.boot !== bootId) delete state.data.sessions[id];
+  seedLogins(config,state);checkBoot(config,state,bootId);
   await state.save();
   recoverSessions(state,bootId).catch(()=>{});
 
@@ -198,15 +201,18 @@ async function main() {
           if(webhook.url)throw new Error('Активен webhook Telegram');
           health.telegramReady=true;
           await telegram.call('setMyCommands',{commands:[
-            ['menu','Панель управления'],['status','Статус сервера'],['sessions','SSH-сессии'],['history','История'],['users','Пользователи'],['blocks','Блокировки'],['security','Безопасность'],['servers','Серверы'],['export','Экспорт истории']
+            ['menu','Панель управления'],['status','Статус сервера'],['sessions','SSH-сессии'],['history','История'],['stats','Статистика SSH'],['statscsv','Экспорт статистики'],['users','Пользователи'],['blocks','Блокировки'],['security','Безопасность'],['servers','Серверы'],['export','Экспорт истории']
           ].map(([command,description])=>({command,description}))},1).catch(()=>{});
           await control.run(()=>stop); return;
         } catch(error) {health.telegramReady=false;console.error('Telegram недоступен, мониторинг продолжается:',error.message); await sleep(Math.max(10000,(error.retryAfter||0)*1000));}
       }
     }
     console.log('SSH Telegram Monitor '+VERSION+' запущен:',config.server);
-    watchSecurity(config,state);
+    watchSecurity(config,state);watchAccounts(config,state);state.cleanup(config.retentionDays);
     await state.save();
+    const checkHealth=createHealthMonitor(config,state);
+    const healthLoop=async()=>{while(!stop){try{await checkHealth();}catch(error){console.warn('Мониторинг состояния:',error.message);}await sleep(60000);}};
+    const analyticsLoop=async()=>{while(!stop){try{await enrichAuth(config,state);if(config.mode==='agent')await syncAuth(config,state);}catch(error){console.warn('Статистика:',error.message);}await sleep(3000);}};
     const cleanup = setInterval(async () => {
       try {
       const now = Date.now();
@@ -215,7 +221,7 @@ async function main() {
       for (const [ip, item] of Object.entries(state.data.blocks)) if (item.until < now) delete state.data.blocks[ip];
       for (const [id, session] of Object.entries(state.data.sessions)) if (session.processStart && processStart(session.pid) !== session.processStart && now - session.time > 60000) delete state.data.sessions[id];
       recoverSessions(state,bootId).catch(()=>{});
-      flushIncidents(config,state,now); watchSecurity(config,state); dailyReport(config,state); state.cleanup(config.retentionDays);
+      flushIncidents(config,state,now); watchSecurity(config,state); watchAccounts(config,state); dailyReport(config,state); state.cleanup(config.retentionDays);
       await state.save();
       if(config.mode==='agent') publish(config,{type:'heartbeat',status:agentStatus(config,state)}).catch(()=>{});
       }catch(error){console.error('Не удалось сохранить состояние:',error.message);finish(1);}
@@ -254,7 +260,7 @@ async function main() {
     }
     fs.writeFileSync(path.join(config.stateDir,'ready.json'), JSON.stringify({pid:process.pid,version:VERSION,backend:state.backend}),{mode:0o600});
     const journal = followJournal(state, entry => handleEntry(config,state,entry), () => stop, child => {journalChild=child;},config,health);
-    await Promise.all([journal, connectTelegram(), outbox(),bans()]);
+    await Promise.all([journal, connectTelegram(), outbox(),bans(),healthLoop(),analyticsLoop()]);
   } catch (error) {
     console.error('Ошибка мониторинга:', error.message);
     finish(1);

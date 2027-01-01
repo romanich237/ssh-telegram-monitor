@@ -7,13 +7,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { matchesIP,parseRule,normalizeIP } from './ip.js';
 import { VERSION } from './version.js';
 import { helperCall } from './helper-client.js';
+import { selectAuth,statsText,statsCSV } from './analytics.js';
 import { geoInfo } from './geo.js';
 
 const labels = { sudo:'⚙️ sudo',sftp:'📁 SFTP',security:'⚠️ Безопасность', success: '✅ Успешные входы', failure: '❌ Неудачные входы', session: '🚪 Завершение сессий', '2fa': '🔐 Подтверждения входа', general: '📢 Общие уведомления' };
 const button = (text, callback_data) => ({ text, callback_data });
 const keyboard = (...rows) => ({ inline_keyboard: rows });
 const menu = keyboard(
-  [button('🖥 Статус', 'status'), button('📊 Статистика', 'history')],
+  [button('🖥 Статус', 'status'), button('📊 Статистика', 'stats')],
   [button('🔌 Сессии', 'sessions'), button('🚫 Блокировки', 'blocks')],
   [button('👥 Пользователи', 'users'), button('🔐 Безопасность', 'security')],
   [button('🖥 Серверы', 'servers'),button('🔎 Поиск', 'searchhelp')],
@@ -26,7 +27,7 @@ export function createControl(config, state, telegram, stop, health={}) {
   const pending = new Map(), confirmations = new Map(), limits=new Map(), pamLimits=new Map();
   const context=new AsyncLocalStorage();
   const role=id=>id===config.owner?'owner':config.adminIds.includes(id)?'admin':config.viewerIds.includes(id)?'viewer':null;
-  const readOnly=new Set(['start','menu','status','history','sessions','users','blocks','servers','search','searchhelp','ip','iphelp','audit','export']);
+  const readOnly=new Set(['start','menu','status','history','sessions','users','blocks','servers','search','searchhelp','ip','iphelp','audit','export','stats','statscsv']);
   const adminOnly=new Set(['block','unblock','confirm','cancel']);
   const allowed=(r,action)=>r==='owner'||readOnly.has(action)||r==='admin'&&adminOnly.has(action);
   const rate=(id,urgent=false)=>{if(urgent)return true;const now=Date.now(); let entry=limits.get(id);if(!entry||now-entry.start>10000){entry={start:now,count:0};limits.set(id,entry);}return ++entry.count<=12;};
@@ -84,13 +85,22 @@ export function createControl(config, state, telegram, stop, health={}) {
     state.audit(operation,'success',ip);
     await state.save();
   }
+  function statsArgs(raw,server) {
+    const days=raw?Number(raw):7;
+    if(![1,7,30].includes(days))throw new Error('/stats 1|7|30 [local|all|ID агента]');
+    const filter=!server||server==='all'?'all':server==='local'?'local':'agent:'+server;
+    if(filter.startsWith('agent:')&&!Object.hasOwn(d.remote,server)&&!d.history.some(e=>e.agentId===server))throw new Error('Неизвестный агент');
+    return {days,events:selectAuth(d.history,days,filter)};
+  }
   const commands = {
+    stats:async(raw,server)=>{const {days,events}=statsArgs(raw,server);const suffix=server?':'+server:'';await chatSend(statsText(events,days),keyboard([button('1 день','stats:1'+suffix),button('7 дней','stats:7'+suffix),button('30 дней','stats:30'+suffix)],[button('CSV','statscsv:'+days+suffix),button('История','history')],[button('Серверы','servers'),button('Назад','menu')]));},
+    statscsv:async(raw,server)=>{const {days,events}=statsArgs(raw,server);await telegram.document(context.getStore()?.id||config.owner,'ssh-statistics-'+days+'d.csv',statsCSV(events),'text/csv');},
     start: async () => chatSend('SSH Telegram Monitor • '+VERSION+'\nУправление сервером: ' + config.server, menu),
     menu: async () => commands.start(),
     status: async () => chatSend(dashboard(config, state,health), menu),
     history:async page=>{const p=pageOf([...d.history].reverse(),page);await chatSend('📊 История\n'+(p.rows.map(e=>new Date(e.time).toLocaleString('ru-RU')+' | '+(labels[e.type]||e.type)+' | '+e.user+' | '+(e.ip||e.server||'—')).join('\n')||'Пока нет событий'),keyboard(nav('history',p),[button('Назад','menu')]));},
     audit:async page=>{const p=pageOf([...d.audit].reverse(),page);await chatSend('📜 Журнал действий\n'+(p.rows.map(e=>new Date(e.time).toLocaleString('ru-RU')+' | '+e.action+' | '+e.result+' | '+e.detail).join('\n')||'Нет записей'),keyboard(nav('audit',p),[button('Назад','menu')]));},
-    servers:async()=>chatSend('🖥 Серверы\n'+config.server+' (локальный)\n'+(Object.entries(d.remote).map(([id,r])=>id+' · '+r.name+' · '+(Date.now()-r.lastSeen<180000?'онлайн':'нет связи')+'\n'+r.status).join('\n')||'Нет подключённых агентов'),menu),
+    servers:async page=>{const p=pageOf(Object.entries(d.remote),page);await chatSend('🖥 Серверы\n'+config.server+' (локальный)\n'+(p.rows.map(([id,r])=>id+' · '+r.name+' · '+(Date.now()-r.lastSeen<(config.agentTimeout||180000)?'онлайн':'нет связи')).join('\n')||'Нет подключённых агентов'),keyboard([button('Все серверы','stats:7'),button('Локальный','stats:7:local')],...p.rows.map(([id,r])=>[button('📊 '+id,'stats:7:'+id)]),nav('servers',p),[button('Назад','menu')]));},
     searchhelp:async()=>chatSend('🔎 /search IP или пользователь — поиск истории',menu),
     search:async(...parts)=>{const term=parts.join(' ').toLowerCase();if(!term)throw new Error('Укажите IP или пользователя');await chatSend('🔎 Результаты\n'+(d.history.filter(e=>[e.ip,e.user,e.server].some(x=>String(x||'').toLowerCase().includes(term))).slice(-15).reverse().map(e=>new Date(e.time).toLocaleString('ru-RU')+' · '+e.type+' · '+e.user+' · '+(e.ip||'—')).join('\n')||'Ничего не найдено'),menu);},
     iphelp:async()=>chatSend('🌐 /ip адрес — история и сеть\n/whitelist add|del IP/CIDR\n/blacklist add|del IP/CIDR\n/block IP [секунд] — временная блокировка (если поддерживает jail)',menu),
@@ -98,7 +108,7 @@ export function createControl(config, state, telegram, stop, health={}) {
     whitelist:async(op,rule)=>changeList('whitelist',op,rule),
     blacklist:async(op,rule)=>changeList('blacklist',op,rule),
     notifications:async()=>chatSend('🔔 Категории уведомлений\n2FA и безопасность всегда включены.',keyboard(...['success','failure','session','general','sudo','sftp'].map(k=>[button((d.settings.notifications?.[k]===false?'❌ ':'✅ ')+labels[k],'notify:'+k)]),[button('Назад','menu')])),
-    export:async(format='csv')=>{if(!['csv','json'].includes(format))throw new Error('/export csv|json');const history=d.history.map(({_order,...e})=>e);const cell=v=>'"'+String(v??'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"';const csv=['time,type,user,ip,server,method',...history.map(e=>[new Date(e.time).toISOString(),e.type,e.user,e.ip,e.server||config.server,e.method].map(cell).join(','))].join('\n');await telegram.document(context.getStore()?.id||config.owner,'ssh-history.'+format,format==='json'?JSON.stringify(history,null,2):csv,format==='json'?'application/json':'text/csv');},
+    export:async(format='csv')=>{if(!['csv','json'].includes(format))throw new Error('/export csv|json');const history=d.history.map(({_order,...e})=>e);const cell=v=>'"'+String(v??'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"';const csv=['time,type,user,ip,server,method,country,asn,provider',...history.map(e=>[new Date(e.time).toISOString(),e.type,e.user,e.ip,e.server||config.server,e.method,e.country,e.asn,e.provider].map(cell).join(','))].join('\n');await telegram.document(context.getStore()?.id||config.owner,'ssh-history.'+format,format==='json'?JSON.stringify(history,null,2):csv,format==='json'?'application/json':'text/csv');},
     retry:async()=>{for(const item of d.outbox)delete item.nextAttemptAt;for(const item of d.deadLetters.splice(0))state.enqueue(item.kind,item.text,item.buttons,item.ip);await state.save();await chatSend('Очередь повторно поставлена на доставку.');},
     sessions:async page=>{
       const p=pageOf(Object.entries(d.sessions),page);
@@ -207,6 +217,7 @@ export function createControl(config, state, telegram, stop, health={}) {
     if (action === 'reload' && ['ssh', 'fail2ban'].includes(id)) return confirm('Перечитать конфигурацию ' + id + '?', async () => { await reloadService(config, id); await chatSend('✅ Конфигурация перечитана.'); });
     if (action === 'restart') return confirm('Перезапустить монитор?', async () => { await chatSend('Перезапуск…'); stop(); });
     if(action==='notify'&&['success','failure','session','general','sudo','sftp'].includes(id)){d.settings.notifications||={};d.settings.notifications[id]=d.settings.notifications[id]===false;await state.save();return commands.notifications();}
+    if(['stats','statscsv'].includes(action))return commands[action](...parts);
     if(Object.hasOwn(commands,action))await commands[action](id);
   }
   async function update(item) {

@@ -3,6 +3,7 @@ import https from 'node:https';
 import fs from 'node:fs';
 import { createHmac,timingSafeEqual } from 'node:crypto';
 import { resources } from './monitoring.js';
+import { isAuth } from './analytics.js';
 import { normalizeIP } from './ip.js';
 
 const signature=(secret,ts,body)=>createHmac('sha256',secret).update(ts+'\n'+body).digest('hex');
@@ -46,6 +47,21 @@ export function startHub(config,state) {
       if(data.type==='heartbeat') {
         if(!data.status||typeof data.status!=='object')return end(400);
         Object.defineProperty(d.remote,data.agent,{value:{name:data.server,lastSeen:now,status:JSON.stringify(data.status).slice(0,2000)},enumerable:true,writable:true,configurable:true});
+      } else if(data.type==='auth') {
+        if(!Array.isArray(data.rows)||!data.rows.length||data.rows.length>30)return end(400);
+        const clean=v=>typeof v==='string'&&!/[\u0000-\u001f\u007f]/.test(v)&&v.length<=150?v:'';
+        const rows=[];
+        for(const e of data.rows) {
+          if(!e||!isAuth(e)||typeof e.authId!=='string'||! /^[0-9a-f-]{36}$/.test(e.authId)||!Number.isSafeInteger(e.time)||e.time>now+60000||!normalizeIP(e.ip)||!clean(e.user))return end(400);
+          if(e.time<now-(config.retentionDays||30)*86400000)continue;
+          rows.push({authId:e.authId,type:e.type,time:e.time,user:clean(e.user),ip:normalizeIP(e.ip),method:clean(e.method),server:data.server,agentId:data.agent,country:clean(e.country),asn:clean(e.asn),provider:clean(e.provider),...(config.ipinfoToken&&!e.country&&!e.provider?{geoPending:true}:{})});
+        }
+        for(const e of rows) {
+          const key='auth:'+data.agent+':'+e.authId;
+          if(Object.hasOwn(d.seen,key)||d.history.some(x=>x.agentId===data.agent&&x.authId===e.authId))continue;
+          state.remember(key,now);d.history.push(e);
+          if(d.history.length>10000)d.history.shift();
+        }
       } else if(data.type==='event') {
         if(typeof data.id!=='string'||! /^[0-9a-f-]{36}$/.test(data.id)||typeof data.text!=='string'||data.text.length>4000||!['success','failure','session','2fa','general','sudo','sftp','security'].includes(data.kind))return end(400);
         const key='remote:'+data.agent+':'+data.id;
@@ -53,8 +69,10 @@ export function startHub(config,state) {
           state.enqueue(data.kind,'🌐 '+data.agent+' · '+data.server+'\n'+data.text,null,normalizeIP(data.ip));
           state.remember(key,now);
           d.stats.remote=(d.stats.remote||0)+1;
-          d.history.push({type:data.kind,user:'—',ip:normalizeIP(data.ip),server:data.agent,time:now,summary:data.text.slice(0,300)});
-          if(d.history.length>10000)d.history.shift();
+          if(!data.structuredAuth||!['success','failure'].includes(data.kind)){
+            d.history.push({type:data.kind,user:'—',ip:normalizeIP(data.ip),server:data.server,agentId:data.agent,time:now,summary:data.text.slice(0,300)});
+            if(d.history.length>10000)d.history.shift();
+          }
         }
       } else return end(400);
       await state.save(); return end(204);
@@ -68,4 +86,13 @@ export function startHub(config,state) {
 export function agentStatus(config,state) {
   const r=resources(config);
   return {uptime:r.uptime,load:r.load,memory:r.memory,freeMemory:r.freeMemory,disk:r.disk,sessions:Object.keys(state.data.sessions).length,queue:state.data.outbox.length,stats:state.data.stats};
+}
+
+// Отправка событий авторизации не зависит от группировки Telegram-уведомлений.
+export async function syncAuth(config,state) {
+  const rows=state.data.history.filter(e=>e.syncPending&&!e.geoPending).slice(0,30);
+  if(!rows.length)return;
+  await publish(config,{type:'auth',rows:rows.map(({authId,type,time,user,ip,method,country,asn,provider})=>({authId,type,time,user,ip,method,country,asn,provider}))});
+  for(const row of rows)delete row.syncPending;
+  await state.save();
 }

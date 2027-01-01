@@ -28,7 +28,10 @@ export function parseEvent(entry, config = {}) {
   // SYSLOG_IDENTIFIER задаётся отправителем; не доверяем имитации sshd обычным logger.
   if (String(entry._UID) !== '0' && !/^\/(?:usr\/)?(?:sbin\/sshd|lib(?:exec)?\/openssh\/sshd(?:-session)?|libexec\/sshd(?:-session)?)$/.test(entry._EXE || '')) return null;
   let match = message.match(login);
-  if (match && isIP(match[4])) return { ...common, type: match[1] === 'Accepted' ? 'success' : 'failure', method: match[2], user: match[3], ip: normalizeIP(match[4]), port: match[5] };
+  if (match && isIP(match[4])) {
+    const fingerprint=match[1]==='Accepted'&&match[2]==='publickey'?message.match(/(?:SHA256:[A-Za-z0-9+/]{20,88}={0,2}|MD5:(?:[a-fA-F0-9]{2}:){15}[a-fA-F0-9]{2})/)?.[0]:undefined;
+    return { ...common, type: match[1] === 'Accepted' ? 'success' : 'failure', method: match[2], user: match[3], ip: normalizeIP(match[4]), port: match[5], ...(fingerprint?{fingerprint}:{}) };
+  }
   match = message.match(pamFailed);
   if (match && isIP(match[2]) && !/\[preauth\]/.test(message)) return { ...common, type: 'failure', method: 'PAM', user: match[1], ip: normalizeIP(match[2]) };
   match = message.match(disconnected);
