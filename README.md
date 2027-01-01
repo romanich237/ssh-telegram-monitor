@@ -1,10 +1,22 @@
-# SSH Telegram Monitor
+<div align="center">
 
-Мониторинг SSH-авторизаций и безопасности Linux-серверов через Telegram. Написан на JavaScript, работает без Python и Docker.
+# 🔐 SSH Telegram Monitor
 
-[![Версия](https://img.shields.io/badge/version-4.3.1-blue?style=flat-square)](package.json)
+**Мониторинг SSH и безопасности Linux-серверов через Telegram**
+
+Уведомления о входах, контроль серверов и защита доступа.<br>
+JavaScript · Без Python и Docker
+
+[![Версия](https://img.shields.io/badge/version-4.3.2-2563eb?style=flat-square)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Linux](https://img.shields.io/badge/Linux-Ubuntu%20%2F%20Debian-FCC624?style=flat-square&logo=linux&logoColor=black)](https://www.kernel.org/)
+[![Звёзды](https://img.shields.io/github/stars/romanich237/ssh-telegram-monitor?style=flat-square&logo=github&color=gold)](https://github.com/romanich237/ssh-telegram-monitor/stargazers)
+
+[Возможности](#возможности) • [Установка](#установка) • [Настройки](#настройки) • [Команды](#команды) • [Обновление](#обновление)
+
+</div>
+
+---
 
 ## Возможности
 
@@ -15,7 +27,7 @@
 - Несколько серверов с одним ботом, роли администраторов и наблюдателей, темы Telegram.
 - SQLite или PostgreSQL, повторная доставка уведомлений, автообновление с GitHub.
 
-**Пример уведомления**
+### Пример уведомления
 
 ```text
 🟢 Успешная SSH-авторизация
@@ -152,3 +164,13 @@ sudo journalctl -u ssh-telegram-monitor -f
 ## Лицензия
 
 MIT. Основано на [SSH Telegram Monitor](https://github.com/SHLOMO77018/ssh-telegram-monitor). Авторские права оригинального проекта сохранены.
+
+---
+
+<div align="center">
+
+### ⭐ Понравился проект?
+
+**Поставьте звезду на [GitHub](https://github.com/romanich237/ssh-telegram-monitor) — это поможет развитию проекта!**
+
+</div>

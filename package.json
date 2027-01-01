@@ -1,6 +1,6 @@
 {
   "name": "ssh-telegram-monitor",
-  "version": "4.3.1",
+  "version": "4.3.2",
   "description": "Мониторинг SSH и управление безопасностью Linux через Telegram",
   "type": "module",
   "private": true,
