@@ -381,3 +381,45 @@ test('интервал автообновления: 60 секунд по умо
   assert.equal(cmd('scripts/updater-settings.js',[file]).split(' ')[1],'60');
   assert.doesNotMatch(fs.readFileSync(file,'utf8'),/AUTO_UPDATE_INTERVAL_HOURS=/);
 });
+
+test('полный профиль включает мониторинг и не активирует рискованные функции без согласия', async()=>{
+  const {fullProfile}=await import('../src/full-profile.js');
+  const result=fullProfile({ALERT_CPU_PERCENT:'0',ALERT_DISK_PERCENT:'75',IPINFO_TOKEN:'old-token'},{
+    blocking:'false',autoBlock:'true',disconnect:'true',twoFA:'false',ipinfoToken:''
+  });
+  for (const key of ['ENABLE_SYSTEM_ADMIN','MONITOR_SUDO','MONITOR_SFTP','MONITOR_SSH_FILES','MONITOR_SSH_CONFIG','MONITOR_ACCOUNTS','DAILY_REPORT_ENABLED','ALERT_NEW_IP','ALERT_NEW_COUNTRY','ALERT_NEW_KEY','ALERT_REBOOT','ALERT_AGENT_OFFLINE','ALERT_SECURITY_UPDATES'])assert.equal(result[key],'true',key);
+  assert.equal(result.ALERT_CPU_PERCENT,'90');
+  assert.equal(result.ALERT_DISK_PERCENT,'75');
+  assert.equal(result.ENABLE_BLOCKING,'false');
+  assert.equal(result.AUTO_BLOCK,'false');
+  assert.equal(result.DISCONNECT_ON_BLOCK,'false');
+  assert.equal(result['2FA_ENABLED'],'false');
+  assert.equal(result.IPINFO_TOKEN,'');
+  assert.throws(()=>fullProfile({MODE:'agent'},{}),/Агент|агент|хаб/);
+  assert.throws(()=>fullProfile({}, {blocking:'true',autoBlock:'true'}),/доверенный IP/);
+  assert.throws(()=>fullProfile({}, {managedUsers:'root'}),/root/);
+});
+test('мастер полного профиля сохраняет БД и токены, проверяет разрешения и записывает параметры',async t=>{
+  const {execFileSync}=await import('node:child_process');
+  const {parseEnv}=await import('node:util');
+  const {dir}=setup(t);
+  const file=path.join(dir,'.env');
+  fs.writeFileSync(file,'BOT_TOKEN=123:fake-token\nTELEGRAM_CHAT_ID=123\nDATABASE_TYPE=sqlite\nMODE=hub\nAGENT_SECRETS=agent1:existing\nIPINFO_TOKEN=existing-token\n');
+  const env={...process.env,SETUP_FULL_BLOCKING:'true',SETUP_FULL_AUTO_BLOCK:'true',SETUP_FULL_DISCONNECT:'true',SETUP_FULL_2FA:'true',SETUP_FULL_WHITELIST:'203.0.113.8',SETUP_FULL_USERS:'deploy',SETUP_FULL_SERVICES:'ssh.service,fail2ban.service',SETUP_FULL_LOCATION:'false'};
+  const output=execFileSync(process.execPath,['scripts/setup-env.js','full',file],{env,encoding:'utf8'});
+  assert.equal(output,'');
+  const values=parseEnv(fs.readFileSync(file,'utf8'));
+  assert.equal(values.INSTALL_PROFILE,'full');
+  assert.equal(values.AUTO_BLOCK,'true');
+  assert.equal(values.DISCONNECT_ON_BLOCK,'true');
+  assert.equal(values['2FA_ENABLED'],'true');
+  assert.equal(values.WHITELIST_IPS,'203.0.113.8');
+  assert.equal(values.IPINFO_TOKEN,'existing-token');
+  assert.equal(values.IPINFO_SHOW_LOCATION,'false');
+  assert.equal(values.DATABASE_TYPE,'sqlite');
+  assert.equal(values.MODE,'hub');
+  assert.equal(values.BOT_TOKEN,'123:fake-token');
+  assert.equal(fs.statSync(file).mode&0o777,0o600);
+  execFileSync(process.execPath,['scripts/setup-env.js','manual-profile',file],{encoding:'utf8'});
+  assert.equal(parseEnv(fs.readFileSync(file,'utf8')).INSTALL_PROFILE,'manual');
+});

@@ -7,7 +7,7 @@
 Уведомления о входах, контроль серверов и защита доступа.<br>
 JavaScript · Без Python и Docker
 
-[![Версия](https://img.shields.io/badge/version-4.3.3-2563eb?style=flat-square)](package.json)
+[![Версия](https://img.shields.io/badge/version-4.3.4-2563eb?style=flat-square)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Linux](https://img.shields.io/badge/Linux-Ubuntu%20%2F%20Debian-FCC624?style=flat-square&logo=linux&logoColor=black)](https://www.kernel.org/)
 [![Звёзды](https://img.shields.io/github/stars/romanich237/ssh-telegram-monitor?style=flat-square&logo=github&color=gold)](https://github.com/romanich237/ssh-telegram-monitor/stargazers)
@@ -51,7 +51,7 @@ cd ssh-telegram-monitor
 sudo bash install.sh --setup
 ```
 
-В мастере укажите токен бота, личный Telegram ID, базу данных и параметры автообновления. Для получения личного ID можно использовать `node scripts/get-telegram-chat-id.js` после заполнения токена в `.env`.
+В мастере укажите токен бота, личный Telegram ID, базу данных и параметры автообновления. Для расширенной настройки выберите **5. Все функции** (или `sudo bash install.sh --all-features`). Для получения личного ID можно использовать `node scripts/get-telegram-chat-id.js` после заполнения токена в `.env`.
 
 Обычная установка не меняет PAM, конфигурацию SSH и брандмауэр.
 

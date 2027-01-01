@@ -2,11 +2,13 @@
 # Установка и обновление с резервной копией. PAM/sshd_config/брандмауэр не изменяются.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-mode=auto; action=install; setup=false; noninteractive=false; local_requested=false
+mode=auto; action=install; setup=false; noninteractive=false; local_requested=false; full=false
 source scripts/install-deps.sh
+source scripts/setup-full.sh
 for arg in "$@"; do
   case "$arg" in
     --privileged) mode=root ;;
+    --all-features) mode=root;full=true;setup=true ;;
     --isolated) mode=isolated ;;
     --monitor-only) mode=monitor ;;
     --setup) setup=true ;;
@@ -15,9 +17,12 @@ for arg in "$@"; do
     --rollback) action=rollback ;;
     --uninstall) action=uninstall ;;
     --pm2) action=pm2 ;;
-    *) echo "Использование: $0 [--setup] [--local-postgres] [--monitor-only|--isolated|--privileged|--pm2|--rollback|--uninstall]"; exit 1 ;;
+    *) echo "Использование: $0 [--setup] [--local-postgres] [--monitor-only|--isolated|--privileged|--all-features|--pm2|--rollback|--uninstall]"; exit 1 ;;
   esac
 done
+if $full && { $noninteractive || [[ ! -t 0 || $action != install ]]; };then
+  echo "Режим --all-features требует интерактивной установки через systemd.";exit 1
+fi
 provision_local(){
   local file=$1 marker has_uri uri=''
   marker=$("$node_bin" scripts/setup-env.js get "$file" DATABASE_LOCAL)
@@ -180,7 +185,9 @@ if ! $noninteractive && [[ -t 0 ]] && { $setup||$fresh; };then
     root) default_mode=3 ;;
     auto)
       if [[ -f "$units/$service" ]];then
-        if grep -q '^User=root$' "$units/$service";then default_mode=3
+        if grep -q '^User=root$' "$units/$service";then
+          default_mode=3
+          if [[ -f $environment ]] && grep -Fqx "INSTALL_PROFILE='full'" "$environment";then default_mode=5;fi
         elif grep -q '^Environment=USE_PRIVILEGED_HELPER=true$' "$units/$service";then default_mode=2;fi
       fi ;;
   esac
@@ -196,13 +203,19 @@ if ! $noninteractive && [[ -t 0 ]] && { $setup||$fresh; };then
   echo '     PAM и 2FA настраиваются отдельно. Нужен резервный доступ к серверу.'
   echo '  4. Запуск через PM2'
   echo '     Для тех, кто уже использует PM2; обычный мониторинг без root.'
+  echo '  5. Все функции (расширенная настройка)'
+  echo '     Полный мониторинг, управление системой, отчёты, Fail2Ban, Telegram 2FA и IPinfo.'
+  echo '     Мастер предложит настроить дополнительные функции. PAM и брандмауэр не меняются.'
+  if $full;then default_mode=5;fi
   read -rp "Выберите режим [$default_mode]: " answer
+  full=false; profile_selected=true
   case "${answer:-$default_mode}" in
     1) mode=monitor ;;
     2) mode=isolated ;;
     3) mode=root ;;
     4) echo 'Для PM2 выйдите из sudo и выполните: bash install.sh --pm2 --setup';exit ;;
-    *) echo 'Выберите число от 1 до 4.';exit 1 ;;
+    5) mode=root;full=true ;;
+    *) echo 'Выберите число от 1 до 5.';exit 1 ;;
   esac
   fi
   if [[ ! -f $environment && ! -f .env ]];then
@@ -260,6 +273,7 @@ use_helper=false; [[ $mode != isolated ]] || use_helper=true
 candidate=$(mktemp /etc/ssh-telegram-monitor.env.candidate.XXXXXX)
 cp "$environment" "$candidate";chmod 0600 "$candidate"
 trap 'rm -f "$candidate"' EXIT
+if $full;then configure_full "$candidate";elif [[ ${profile_selected:-false} == true ]];then "$node_bin" scripts/setup-env.js manual-profile "$candidate";fi
 if $local_requested;then provision_local "$candidate"
 elif ! $noninteractive && [[ -t 0 ]] && { $setup||$fresh; };then configure_db "$candidate";fi
 db_type=$("$node_bin" scripts/setup-env.js get "$candidate" DATABASE_TYPE);db_type=${db_type:-sqlite}
